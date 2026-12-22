@@ -24,4 +24,9 @@ GOOD TO KNOW
 Please do not share the recca.nro that you made. It has the game in it.
 This kit has not. Share the kit instead.
 
+Recca NX is Copyright (C) 2026 sodasoba1 and free software under the GNU General
+Public License, version 3, without any warranty. The text is in LICENSE.txt and the
+source code is at https://github.com/sodasoba1/ReccaNX. The libraries, the fonts and
+the compiler keep their own licenses, which are in the folder "licenses".
+
 The menu, controls and hidden features are explained in README.md in the ReccaNX folder.

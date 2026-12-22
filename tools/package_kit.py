@@ -57,6 +57,8 @@ def main() -> None:
     shutil.copy(ROOT / "docs/PLAYER.md", card / "README.md")
     shutil.copytree(ROOT / "licenses", args.out / "licenses")
     shutil.copytree(ROOT / "licenses", card / "licenses")
+    shutil.copy(ROOT / "LICENSE", args.out / "LICENSE.txt")
+    shutil.copy(ROOT / "LICENSE", card / "licenses/Recca-NX-GPL-3.0.txt")
     shutil.copy(ROOT / "docs/KIT.txt", args.out / "READ ME FIRST.txt")
     if args.program:
         shutil.copy(args.program, args.out)

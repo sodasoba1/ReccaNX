@@ -3,8 +3,8 @@
 Play *Recca* (Summer Carnival '92, Famicom, Naxat Soft) as a native Nintendo Switch
 program, made on your own PC from your own ROM.
 
-The game itself is not in this repository: no ROM, no levels, no sprites, no music and none
-of its code. The kit reads all of that from your ROM and builds `recca.nro` for you.
+There is no ROM and no game code in this repository. The kit reads the game from your ROM
+and builds `recca.nro` for you.
 
 ![The game running on a Switch, with the overlay](docs/pictures/gameplay-1.jpg)
 
@@ -16,7 +16,7 @@ All pictures of the game on this page were taken on a Switch.
 - [How the kit works](#how-the-kit-works)
 - [How the game runs](#how-the-game-runs)
 - [Build the kit yourself](#build-the-kit-yourself)
-- [Licenses](#licenses)
+- [License](#license)
 
 ## Make your copy
 
@@ -232,8 +232,15 @@ cmake --build build/pc && ctest --test-dir build/pc
 | `port/platform/` | window, menu, input, files, start modes |
 | `port/switch/` | start-up on the Switch and the Switch build |
 
-## Licenses
+## License
 
-The licenses of the libraries, the fonts and the bundled compiler are in [licenses/](licenses).
+Copyright (C) 2026 sodasoba1
+
+The code of Recca NX is free software under the [GNU General Public License, version 3](LICENSE).
+You may use, change and share it. If you share a changed version, keep the copyright notice
+and publish its source code under the same license. It comes without any warranty.
+
+The libraries, the fonts and the bundled compiler keep their own licenses, which are in
+[licenses/](licenses). The license does not cover the game itself.
 
 This is a fan project. It is not connected to Naxat Soft, Nintendo or any owner of the game.

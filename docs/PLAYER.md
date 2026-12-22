@@ -174,7 +174,7 @@ TURN WITH TATE MODE. Up is then up in the picture for the directions and the lef
 ### Menu look
 
 OPTIONS, MENU LOOK changes the colors of the menu and the overlay. THEME has six pairs of
-colors, and RECCA has those of the logo. MAIN COLOR and SECOND COLOR make your own pair.
+colors, and RECCA is red and yellow. MAIN COLOR and SECOND COLOR make your own pair.
 Without MOTION nothing slides or fades.
 
 ### Overlay
@@ -342,4 +342,6 @@ The OPTIONS checkboxes stay as you set them, every time you start the program:
 - **A new version of the kit:** run it and copy the `switch` folder over the old one. Your
   settings, scores, music and palettes stay.
 
-The licenses of the software in `recca.nro` are in the folder `licenses`.
+Recca NX is Copyright (C) 2026 sodasoba1 and free software under the GNU General Public
+License, version 3. The source code is at https://github.com/sodasoba1/ReccaNX. This license
+and those of the libraries and fonts are in the folder `licenses`. They do not cover the game.
