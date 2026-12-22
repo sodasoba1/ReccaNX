@@ -1,0 +1,7 @@
+/dist/
+/build/
+port/switch/build/
+port/switch/recca.*
+*.nes
+*.nro
+__pycache__/

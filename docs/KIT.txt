@@ -1,0 +1,27 @@
+RECCA NX KIT
+
+Makes a Nintendo Switch version of Recca (Summer Carnival '92) from your own ROM.
+You need Windows 10 or 11 (64 bit), a Switch that runs homebrew, and your own dump
+of the Japanese Famicom game as a .nes file. Nothing has to be installed.
+
+1. Unpack the whole ZIP into a folder, for example on your desktop.
+2. Drag your .nes file onto "Make ReccaNX.exe".
+   Or put it next to the program and start the program.
+3. Wait until it says "Done". That takes about a minute.
+4. Open "Copy to SD card" and copy the folder "switch" to the top of your SD card.
+5. Start Recca NX from the Homebrew Menu.
+
+GOOD TO KNOW
+
+- Windows may say that it does not know the program. It is not signed. Choose
+  "More info" and "Run anyway", or build the kit yourself from the source code.
+- It works without the internet and sends nothing anywhere.
+- "This is not the supported version": the ROM must be a clean dump, 262,160 bytes,
+  not zipped, not patched and not translated.
+- Your own icon: put a JPEG of 256 x 256 pixels named icon.jpg next to the program.
+- To update, run a newer kit and copy the folder again. Settings and scores stay.
+
+Please do not share the recca.nro that you made. It has the game in it.
+This kit has not. Share the kit instead.
+
+The menu, controls and hidden features are explained in README.md in the ReccaNX folder.
