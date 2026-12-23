@@ -1,12 +1,13 @@
 #include "runtime/dispatch.hpp"
 
 #include "runtime/game_code.hpp"
+#include "runtime/game_info.hpp"
 #include "runtime/trap.hpp"
 
 namespace recca {
 
 void run_block(Machine& m) {
-    if (m.pc == Machine::kFrameWait) {
+    if (m.pc == game_info().wait_frame) {
         m.main_code_waits();
     }
     const u16 pc = m.pc;

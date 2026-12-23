@@ -254,7 +254,8 @@ void Display::draw_game(const std::uint8_t* game, int game_w, int game_h, Lines 
     const int detail = std::max(1, game_h / kScreenH); // above 1 with more detailed graphics
     const SDL_Rect source{0, lines.first * detail, game_w, lines.count * detail};
     const SDL_Rect view = to_rect(compute_viewport(out_w, out_h, kScreenW, lines.count,
-                                                   settings.scaling, settings.aspect));
+                                                   settings.scaling, settings.aspect,
+                                                   settings.picture_side, settings.picture_size));
     const ScreenLook& look = settings.look;
     update_mask({look, view.w, view.h, kScreenW, lines.count});
     const bool curved = look.curved && mask_.handle != nullptr;

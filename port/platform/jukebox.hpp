@@ -17,6 +17,8 @@ enum class JukeboxShow { kAll, kChipTunes, kMp3, kGame, kFavorites, kCount };
 enum class JukeboxOrder { kList, kShuffle, kRepeatOne, kCount };
 enum class JukeboxView { kFolders, kTitles, kCount };
 
+constexpr std::size_t kJukeboxRows = 8; // of the list on the screen
+
 struct JukeboxOptions {
     JukeboxShow show = JukeboxShow::kAll;
     JukeboxOrder order = JukeboxOrder::kList;
@@ -37,7 +39,10 @@ public:
         SongNumber number;   // in the file, once it is open
     };
     struct Row {
-        enum class Type : std::uint8_t { kUp, kFolder, kLetter, kGameFolder, kTrack };
+        enum class Type : std::uint8_t {
+            kUp, kFolder, kLetter, kGameFolder, kTrack,
+            kOriginal, kAnyFavorite, kAnyFile, // only while picking
+        };
         Type type;
         std::uint32_t id;        // of the track, the first file in the folder, or the letter
         std::uint32_t count = 0; // files in there that SHOW lets through
@@ -51,6 +56,14 @@ public:
     void set_can_find(bool can) { can_find_ = can; } // there is a way to type
     bool can_find() const { return can_find_; }
     void open(const JukeboxOptions& options); // the page appears
+    // The page is for choosing music and not for listening: files, folders, all favorites
+    // or the original.  With kFolder a file stands
+    // for its folder.
+    enum class Picking { kNo, kMusic, kFolder };
+    void set_picking(Picking picking) { picking_ = picking; }
+    Picking picking() const { return picking_; }
+    // What A chooses there, or false: then it does the same as always.
+    bool pick(MusicChoice& choice) const;
 
     void move(int direction); // up and down
     // Left and right.  On a folder, right plays all that is in it.
@@ -59,6 +72,7 @@ public:
     // To the first row with the next letter, or the one before.  In a letter's own list the
     // second letter counts, and no jump is very long.
     void jump(int direction);
+    void jump_page(int direction); // as many rows as the page shows
     // B: to the folder around this one.  False if there is none.
     bool leave_folder(const JukeboxOptions& options);
     // Lists only the names with this text in them, from all folders; empty ends that.
@@ -114,6 +128,7 @@ private:
     char letter_ = 0; // the open group of a long list, 0 = none
     std::string text_;
     bool can_find_ = false;
+    Picking picking_ = Picking::kNo;
     std::set<std::string> favorites_;
     std::vector<Row> rows_;
     std::size_t track_count_ = 0;
@@ -145,6 +160,7 @@ private:
     void play(const JukeboxOptions& options, std::size_t row);
     void remember();
     void show_current();
+    void add_choices();
     char initial(const Row& row) const; // A to Z, or # for all others
 };
 

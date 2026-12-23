@@ -111,7 +111,9 @@ void UiAtlas::build(float scale, int overlay_face) {
     }
 
     constexpr const unsigned char* kFaces[] = {kFontFile, kOrbitronFile, kRussoFile, kBebasFile,
-                                               kPressStartFile};
+                                               kPressStartFile, kVt323File, kSilkscreenFile,
+                                               kAudiowideFile, kOxaniumFile, kShareTechFile,
+                                               kBungeeFile};
     static_assert(std::size(kFaces) == kFaceCount);
     constexpr std::size_t kSizes = std::size(kFontSizes);
     static_assert(static_cast<std::size_t>(Font::kCount) == 2u * kSizes);

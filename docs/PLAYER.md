@@ -53,10 +53,16 @@ pixel and picks the colors while it runs. To change the graphics, keep the size
 | Minus | SELECT |
 | Plus | START |
 | L or R | open or close the menu |
+| ZL, ZR | the last and the next piece of music |
 
 CONTROLS, BUTTONS sets each button, also ZL, ZR and the stick presses, to A, B, A AND B,
-SELECT, START, MENU or NOTHING. One button always keeps MENU. In the menu itself A selects
-and B goes back, whatever they do in the game.
+SELECT, START, MENU, MUSIC BACK, NEXT MUSIC or NOTHING. One button always keeps MENU. In the
+menu itself A selects and B goes back, whatever they do in the game.
+
+**RUMBLE** shakes the controller, SOFT or STRONG: a little for small explosions, more for big
+ones and the bomb, and most when you lose a ship. It is off at first, and a change
+shakes once to show how it feels. If nothing happens, look at System Settings, Controllers and
+Sensors, Controller Vibration on the console. `recca.log` has a line `vibration:` about it.
 
 ## Menu
 
@@ -65,13 +71,13 @@ menu closes.
 
 | Page | What it has |
 |---|---|
-| Video | scaling, aspect ratio, filters, crop, status line, no flicker (no sprite limit), reduce flashing, custom sprites, TATE mode, background picture |
+| Video | scaling, aspect ratio, place and size on the screen, filters, crop, status line, no flicker (no sprite limit), reduce flashing, custom sprites, TATE mode, background picture |
 | Audio | main volume, music, sound effects, change music, remove pops, and EXPERIMENTAL with more sound options and the jukebox |
 | Game mode | a window for each mode: stage select, boss practice, Score Attack, Time Attack, Zanki mode. Each has its settings, a picture and START. The sound test starts at once |
 | Palettes | palette, color swaps for the background and the sprites, with a sample picture |
 | Overlay | score, lives, energy and more on top of the game |
-| Controls | buttons, left stick on or off, turn with TATE mode |
-| Options | original intro, logo screen, open last mode, no slowdown, infinite lives, unused enemies, menu look, write a log |
+| Controls | buttons, left stick on or off, turn with TATE mode, rumble |
+| Options | original intro, logo screen, open last mode, no slowdown, infinite lives, hit boxes, unused enemies, menu look, write a log |
 
 The main page also has save state, load state, reset and exit. There is one save
 state, and it lasts until you exit. EXIT needs a second press and returns to the
@@ -84,6 +90,10 @@ your colors. This takes a moment the first time.
 **No flicker:** a Famicom shows at most 8 sprites on a line. Games with more take
 turns, so the sprites flicker. This option removes the limit.
 
+**Place on the screen and size:** the game can stand at the left, in the middle or at the
+right, which leaves more room for the overlay at the other side. SIZE makes it smaller. With
+INTEGER scaling it goes down to the next whole size.
+
 **Reduce flashing** softens sudden changes in the brightness of the whole picture by mixing
 it with the ones before. Small flashing things, such as shots, stay as they are.
 
@@ -95,24 +105,46 @@ chip reads that note and gives each group its own volume.
 start and end of a note move the whole wave and can pop. With this option each note swings
 evenly around the middle. Turn it off for the original output.
 
+### Practice
+
+GAME MODE, STAGE SELECT and BOSS PRACTICE let you try one place again and again.
+
+- **PART** starts a stage in the middle. The parts are named after their first enemy or boss.
+  To get there, the program plays the stage without you as fast as it can, so a late part can
+  take some seconds. The next start of the same part is quick.
+- **WEAPON**, **WEAPON LEVEL** and **OPTIONS** choose what the ship has. A new ship gets the
+  same again. AS AT THE START and NONE leave the ship as the game does.
+- **OPTIONS, SHOW HIT BOXES** draws what the game compares when it looks for hits: green for
+  you, red for enemies, grey for things that cannot be hit now, yellow for bullets, blue for your shots and orange for items.
+- The overlay's part **BOSS** shows the name of a boss and the hit points it has left.
+
 ### Your own music
 
 AUDIO, CHANGE MUSIC replaces any of the game's 22 pieces of music. Put `.nsf` (music
 from other Famicom games) or `.mp3` files in the `music` folder and restart.
 
 - **GAME TRACK** chooses the piece to replace. The help line says where it plays.
-- **PLAY INSTEAD** goes through your files with left and right. A opens the jukebox to find
-  one: play it, and B takes it. **SONG** chooses one of the songs inside an NSF file. You
+- **PLAY INSTEAD:** A opens your music folder. A on a file takes it, and A on a folder opens
+  it. The rows with a star take more than one: ANY FILE IN THIS FOLDER, also from the folders
+  inside it, ANY FAVORITE, or the game's own music. Right plays a file first, left stops it,
+  and B goes back without a choice. **SONG** chooses one of the songs inside an NSF file. You
   hear each choice at once, because LISTEN HERE is on.
-- **USE IT** keeps the music you hear for that game track. Without it, nothing changes.
-- **RANDOM MUSIC** picks something each time a game track starts: one of your files, one
-  of the game's own tracks, or both mixed. Tracks with a file of their own keep it, and
-  short pieces such as GAME OVER stay as they are.
+- **USE IT** turns the choice for that game track on and off.
+- **ALL OTHER TRACKS** says what plays for tracks without a choice: the original, all your
+  files, your favorites, one folder, the game's own tracks, or files and tracks mixed. It
+  picks something each time a game track starts. Short pieces such as GAME OVER stay as they are.
+- **WHEN A TUNE ENDS** before the game changes its track, THE SAME AGAIN starts it again, and
+  ANOTHER ONE goes on: with the next song in the file, then from the same folder or list.
+  Chip tunes have no end of their own, so with ANOTHER ONE they fade out after two and a half
+  minutes.
+- **ZL and ZR** go back and forward while you play, and the name shows for a moment. This works
+  with the original music, too: ZR picks a favorite, or any file if there are none, until the
+  game starts its next track.
 
 The game does not notice any of this. Its sound driver keeps running, the C++ sound chip
 mutes the music's share of the channels, and the file is mixed in. The sound effects
 stay. Files are opened and read on a thread of their own, so a slow SD card does not hold up
-the game. A file that cannot be played leaves the original music, and `recca.log` names it.
+the game. A file that cannot be played leaves the original music, or the next one plays, and `recca.log` names it.
 An NSF file holds 6502 code, so a small 6502 interpreter plays it on a second copy
 of the sound chip.
 
@@ -145,7 +177,8 @@ AUDIO, EXPERIMENTAL, JUKEBOX plays the `music` folder and the game's own tracks.
   200 tracks is divided into A, B, C and so on, so there is no need to sort files by hand.
 - **Buttons.** A opens a folder, plays a track or pauses it. B leaves a folder. Right on a
   folder plays all that is in it, and left and right on a track go to the last and the next
-  one. X and Y jump to the next and the last letter. Minus marks a favorite.
+  one. ZL and ZR go up and down a page, and X and Y jump to the next and the last letter. Hold
+  a button to go faster. Minus marks a favorite.
 - **SHOW** limits the list to CHIP TUNES (`.nsf`), MP3, RECCA or FAVORITES. **VIEW** lists by
   folder or everything from A to Z. **ORDER** is as listed, shuffle or repeat one. **FIND**
   opens the keyboard and looks for part of a name in all folders.
@@ -181,24 +214,34 @@ Without MOTION nothing slides or fades.
 
 OVERLAY on the main page shows parts of the game's state in small boxes: the frame rate
 with the CPU time per frame, the name of the music, the score, the high score, the lives,
-the energy, the ship's speed, the time, and a controller that lights up what you press.
+the energy, the ship's speed, the time, a controller that lights up what you press, and the
+hit points of a boss.
 
 - **PRESET** has ready-made arrangements to start from. YOUR OWN brings back what you made.
-- **MOVE ON SCREEN** shows the game with all boxes. The directions choose a box, A picks it
-  up, the directions move it, A puts it down and B undoes. Y and X make the box smaller and
+- **MOVE ON SCREEN** shows the game with all boxes. The directions choose the next box on that
+  side, A picks it up, the directions move it, A puts it down and B undoes. A press is one step,
+  a held direction or the stick glides, faster after a moment, also diagonally. From the first
+  move on, every box stays exactly where it is, whatever VIDEO, STATUS LINE and the other parts
+  do; only those in the status line follow its panel. Y and X make the box smaller and
   larger. − joins it with the nearest box, below or beside it as they are now. Pressed again
-  it changes that to the other way, and then takes the last part out of the box.
+  it changes that to the other way, and then takes the last part out of the box. ZL and ZR
+  change the grid that boxes snap to: off, 8, 16 or 32.
+- **BESIDE THE GAME** keeps all boxes off the picture where the screen has room next to it.
+  Move the game to one side with VIDEO, PLACE ON THE SCREEN to get one wide space.
 - Left and right on a part choose its place: off, one of six at the top and bottom, or one
   of three in the status line (see below).
 - A on a part opens its own page. **ORDER** moves it up or down among the parts at the
   same place, **JOIN** puts it in one box with the part before it, beside or below, and **SIZE** makes
-  this box bigger or smaller than the others. **MOVE BACK** undoes MOVE ON SCREEN.
-- **TEXT AND BOXES** has five fonts, five sizes, solid, clear or no boxes, and **NAMES**.
-  Without names only the values show.
+  this box bigger or smaller than the others. **MOVE BACK** lines it up
+  with the others again, and so does another place.
+- **TEXT AND BOXES** has eleven fonts, five sizes, an outline for the letters, and colors for
+  the text, the names, the boxes and their frames. Boxes are solid, opaque, clear or not there,
+  shaped like a pill, rounded, square or with cut corners, and their frame can be thin or thick.
+  Without **NAMES** only the values show.
 
-Boxes at the same place are stacked. If they need more room than the screen has, the text
-gets smaller and then joined parts are split again, so they never cover each other. Only
-boxes that you moved yourself can.
+Boxes at the same place are stacked, around those that you moved. If they need more room than the screen has, the text
+gets smaller and then joined parts are split again, so they never cover each other. Boxes
+that you moved keep their size and place, so they can.
 
 | Part | Address |
 |---|---|
@@ -207,6 +250,7 @@ boxes that you moved yourself can.
 | Lives | `$86` |
 | Speed | the counter at `$8D` that SELECT moves |
 | Energy | the upper half of `$8E`, 0 to 8 |
+| Boss | hit points of the first enemy at `$05D1` |
 | High score | `$07F4` or `$F0`, by mode; in Time Attack the best time at `$F7` |
 
 The high score turns into your score once that is better. The names of the music are from
@@ -223,8 +267,9 @@ VIDEO, STATUS LINE has three choices for the time you play:
 - **SHOWN** is the original.
 - **COVERED** puts a panel in the colors of the menu over it. Parts of the overlay with the
   places STATUS LINE LEFT, MIDDLE and RIGHT sit in this panel. While there is
-  no panel they go to the bottom of the screen. The overlay's preset STATUS LINE sets
-  everything up.
+  no panel they go to the bottom of the screen. The overlay's preset STATUS LINE, or a part
+  that you put there, turns the panel on. When no part is left in it, your choice before that
+  comes back.
 - **CUT OFF** leaves it out and gives the space to the rest of the picture. Use the overlay
   to see the score, lives and energy.
 
@@ -314,8 +359,9 @@ What happens inside the game:
 - **Boss practice:** each stage is a list of commands that place enemies, change the
   background and start the boss. The address of the next command is in `$6F` and
   `$70`. The menu starts the stage and moves that address to the command that starts
-  the boss. All 11 bosses can be chosen. You have the starting weapon, because the
-  items before the boss are skipped, and the game continues normally after the fight.
+  the boss. All 12 bosses can be chosen, and the game continues normally after the fight.
+- **Parts of a stage:** the program puts a waiting command into its copy of the list, lets the
+  stage run until the game gets there, and puts the original command back.
 - **Unused logo screen:** 286 bytes at `$D4C7` draw two joke logos with
   explosions. The game never calls them. With the checkbox on they run at the end of
   the intro, or first if the intro is off, and the title follows.
@@ -338,7 +384,7 @@ The OPTIONS checkboxes stay as you set them, every time you start the program:
 - **The game asks for a ROM:** `Recca.nes` is not in the same folder as `recca.nro`, or it
   is another version. Run the kit again and copy its folder again.
 - **It closes at once or stutters:** look at `recca.log` and `recca_crash.log` in this
-  folder. They have no personal data, so you can attach them to a report.
+  folder. They say where in the game it was: the routine, the stage script and the enemies. They have no personal data, so you can attach them to a report.
 - **A new version of the kit:** run it and copy the `switch` folder over the old one. Your
   settings, scores, music and palettes stay.
 

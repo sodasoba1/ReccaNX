@@ -1,6 +1,7 @@
 #include "platform/rom.hpp"
 
 #include "platform/sha256.hpp"
+#include "runtime/game_info.hpp"
 
 #include <cstring>
 #include <fstream>
@@ -76,18 +77,29 @@ RomLoadError extract_rom(const std::vector<u8>& bytes, RomImage& out,
     return RomLoadError::kNone;
 }
 
+bool is_supported(const RomImage& image, std::string* detail) {
+    std::vector<u8> content(image.prg.begin(), image.prg.end());
+    content.insert(content.end(), image.chr.begin(), image.chr.end());
+    const std::string actual = hex_digest(sha256(content));
+    if (actual == game_info().content_hash) {
+        return true;
+    }
+    set_detail(detail, "SHA-256 of the contents " + actual + " (expects "
+                           + game_info().content_hash + ")");
+    return false;
+}
+
 RomLoadError parse_rom(const std::vector<u8>& bytes, RomImage& out,
                        std::string* detail) {
     if (bytes.size() < 16u || std::memcmp(bytes.data(), "NES\x1a", 4u) != 0) {
         set_detail(detail, "missing iNES header");
         return RomLoadError::kNotInes;
     }
-    const std::string actual = hex_digest(sha256(bytes));
-    if (actual != kReccaRomSha256) {
-        set_detail(detail, "SHA-256 " + actual + " (expects " + kReccaRomSha256 + ")");
-        return RomLoadError::kHashMismatch;
+    const RomLoadError error = extract_rom(bytes, out, detail);
+    if (error != RomLoadError::kNone) {
+        return error;
     }
-    return extract_rom(bytes, out, detail);
+    return is_supported(out, detail) ? RomLoadError::kNone : RomLoadError::kHashMismatch;
 }
 
 RomLoadError load_rom(const std::string& path, RomImage& out,

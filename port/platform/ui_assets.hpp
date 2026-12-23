@@ -19,6 +19,18 @@ extern const unsigned char kBebasFile[];
 extern const std::size_t kBebasFileSize;
 extern const unsigned char kPressStartFile[];
 extern const std::size_t kPressStartFileSize;
+extern const unsigned char kVt323File[];
+extern const std::size_t kVt323FileSize;
+extern const unsigned char kSilkscreenFile[];
+extern const std::size_t kSilkscreenFileSize;
+extern const unsigned char kAudiowideFile[];
+extern const std::size_t kAudiowideFileSize;
+extern const unsigned char kOxaniumFile[];
+extern const std::size_t kOxaniumFileSize;
+extern const unsigned char kShareTechFile[];
+extern const std::size_t kShareTechFileSize;
+extern const unsigned char kBungeeFile[];
+extern const std::size_t kBungeeFileSize;
 
 } // namespace recca::platform
 

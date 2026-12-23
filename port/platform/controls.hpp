@@ -15,6 +15,8 @@ namespace recca::platform {
 enum class UiKey {
     kNone, kUp, kDown, kLeft, kRight, kAccept, kBack, kStart, kMenu, kEscape, kQuit,
     kSmaller, kLarger, kJoin, // on the page that moves the overlay
+    kPageUp, kPageDown,       // in long lists
+    kPreviousMusic, kNextMusic, // in the game
 };
 
 // Keyboard and controllers.  handle_event() keeps the held state for the game
@@ -36,8 +38,12 @@ public:
     // While it is open, A, B and + keep their meaning whatever they are set to.
     void set_menu_open(bool open) { menu_open_ = open; }
 
-    // Repeats a held direction for menus.  Call once per frame.
+    // Repeats a held direction for menus, faster after a while, and pages.  Call once per
+    // frame.
     UiKey repeat(Uint32 now_ms);
+
+    // The directions held now, each -1..1: less than that only for the stick.
+    void direction(float& x, float& y) const;
 
     // Held NES buttons, without those that ignore_held() blocked.
     u8 game_buttons(const Settings& settings);
@@ -45,6 +51,9 @@ public:
     // Ignore every button held now until it is released, so that leaving the
     // menu with a button does not also press it in the game.
     void ignore_held();
+
+    // Shake all controllers until the next call: the heavy and the light motor, 0..1.
+    void rumble(float heavy, float light);
 
 private:
     std::vector<SDL_GameController*> pads_;
@@ -60,9 +69,12 @@ private:
     int stick_y_ = 0;
     u8 blocked_ = 0;
     u8 repeat_direction_ = 0;
+    UiKey repeat_page_ = UiKey::kNone;
+    int repeats_ = 0;
     Uint32 repeat_at_ = 0;
 
     u8 held(bool with_stick) const;
+    UiKey held_page() const;
     void add_controller(int index, Logger& log);
     void remove_controller(SDL_JoystickID id, Logger& log);
     UiKey key_event(const SDL_KeyboardEvent& event);

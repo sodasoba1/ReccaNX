@@ -18,7 +18,8 @@ enum class Font {
 
 // Fonts for the overlay; the first one is the font of the menus.
 constexpr const char* kFaceNames[] = {
-    "RAJDHANI", "ORBITRON", "RUSSO ONE", "BEBAS NEUE", "PRESS START",
+    "RAJDHANI", "ORBITRON", "RUSSO ONE", "BEBAS NEUE", "PRESS START", "VT323",
+    "SILKSCREEN", "AUDIOWIDE", "OXANIUM", "SHARE TECH", "BUNGEE",
 };
 constexpr int kFaceCount = static_cast<int>(sizeof(kFaceNames) / sizeof(kFaceNames[0]));
 

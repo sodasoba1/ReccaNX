@@ -1,5 +1,7 @@
 #include "runtime/machine.hpp"
 
+#include "runtime/game_info.hpp"
+
 #include <algorithm>
 
 namespace recca {
@@ -321,7 +323,7 @@ void Machine::flush_audio() {
 constexpr std::uint32_t kLongestCatchUp = 2u;
 
 void Machine::begin_vblank_interrupt() {
-    const bool waiting = insn_pc >= kFrameWait && insn_pc <= kFrameWaitEnd;
+    const bool waiting = insn_pc >= game_info().wait_frame && insn_pc <= game_info().wait_frame_end;
     if (waiting || !interrupt_stack.empty()) {
         nmi_pending = true;
         return;

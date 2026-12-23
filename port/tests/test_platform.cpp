@@ -2,6 +2,7 @@
 #include "platform/boot.hpp"
 #include "platform/file_picker.hpp"
 #include "platform/input.hpp"
+#include "platform/game_state.hpp"
 #include "platform/music.hpp"
 #include "platform/overlay.hpp"
 #include "platform/rom.hpp"
@@ -591,13 +592,8 @@ private:
     const recca::platform::PrgRom& prg_;
 };
 
-// Wrap the game's own sound driver in an NSF file in memory.  The interpreter must
-// then play a track like the recompiled game does.
-void test_nsf_against_game(const std::string& rom_path) {
-    using namespace recca::platform;
-    const auto image = std::make_unique<RomImage>();
-    check(load_rom(rom_path, *image, nullptr) == RomLoadError::kNone, "load ROM for NSF");
-
+// The game's own sound driver as an NSF file.  Song 1 is track 0.
+std::vector<u8> game_nsf(const recca::platform::RomImage& image) {
     std::vector<u8> nsf(recca::NsfHeader::kSize, 0u);
     std::copy_n("NESM\x1A\x01", 6, nsf.begin());
     nsf[0x06] = 40u; // songs
@@ -608,13 +604,22 @@ void test_nsf_against_game(const std::string& rom_path) {
     nsf[0x0C] = 0x25u; // play $CB25
     nsf[0x0D] = 0xCBu;
     for (const std::size_t bank : {6u, 7u, 14u, 15u}) {
-        const auto start = image->prg.begin() + static_cast<std::ptrdiff_t>(bank * 0x2000u);
+        const auto start = image.prg.begin() + static_cast<std::ptrdiff_t>(bank * 0x2000u);
         nsf.insert(nsf.end(), start, start + 0x2000);
     }
     // PHA; JSR $CFBF (reset the driver); PLA; STA $00 (request the track); RTS
     const u8 init[] = {0x48u, 0x20u, 0xBFu, 0xCFu, 0x68u, 0x85u, 0x00u, 0x60u};
     std::copy(std::begin(init), std::end(init),
               nsf.begin() + static_cast<std::ptrdiff_t>(recca::NsfHeader::kSize + 0x7E95u));
+    return nsf;
+}
+
+// The interpreter must play a track like the recompiled game does.
+void test_nsf_against_game(const std::string& rom_path) {
+    using namespace recca::platform;
+    const auto image = std::make_unique<RomImage>();
+    check(load_rom(rom_path, *image, nullptr) == RomLoadError::kNone, "load ROM for NSF");
+    std::vector<u8> nsf = game_nsf(*image);
 
     for (const u8 track : {u8{3}, u8{11}}) {
         const auto machine = std::make_unique<recca::Machine>();
@@ -690,6 +695,12 @@ void test_nsf_against_game(const std::string& rom_path) {
     check(recca::NsfPlayer::create({}, 1) == nullptr, "an empty file is refused");
 }
 
+recca::platform::MusicRules random_rules(recca::platform::RandomMusic random) {
+    recca::platform::MusicRules rules;
+    rules.random = random;
+    return rules;
+}
+
 // Random music, the user's choice and the original, in the order that a game asks.
 void test_music_player(const std::string& rom_path) {
     using namespace recca::platform;
@@ -702,16 +713,16 @@ void test_music_player(const std::string& rom_path) {
     MusicPlayer player;
     player.set_files(std::make_shared<const MusicLibrary>(
         "no such folder", std::vector<std::string>{"GONE.MP3"}));
-    check(!player.follow(stage, 1u, {}, RandomMusic::kOff) && player.name() == "JETTER",
+    check(!player.follow(stage, 1u, {}, random_rules(RandomMusic::kOff)) && player.name() == "JETTER",
           "the original keeps its name");
-    const auto follow = [&](const MusicChoice& choice, RandomMusic random) {
+    const auto follow = [&](const MusicChoice& choice, const MusicRules& random) {
         (void)player.follow(stage, 1u, choice, random);
         player.finish_opening();
         return player.follow(stage, 1u, choice, random);
     };
-    check(!follow({"GONE.MP3", 1}, RandomMusic::kOff) && player.name() == "JETTER"
+    check(!follow({"GONE.MP3", 1}, random_rules(RandomMusic::kOff)) && player.name() == "JETTER"
               && player.broken() == "GONE.MP3", "a missing file leaves the original");
-    check(!follow({}, RandomMusic::kFiles),
+    check(!follow({}, random_rules(RandomMusic::kFiles)),
           "random files that cannot be read leave the original");
 
     player.prepare_game_tracks(image->prg, image->chr);
@@ -719,7 +730,7 @@ void test_music_player(const std::string& rom_path) {
     bool audible = true;
     std::vector<float> samples;
     for (std::uint32_t starts = 2u; starts < 12u; ++starts) {
-        if (player.follow(stage, starts, {}, RandomMusic::kGameTracks)) {
+        if (player.follow(stage, starts, {}, random_rules(RandomMusic::kGameTracks))) {
             double energy = 0.0;
             for (int frame = 0; frame < 120; ++frame) {
                 player.render(samples, 800u);
@@ -730,16 +741,207 @@ void test_music_player(const std::string& rom_path) {
             audible = audible && energy > 1.0;
         }
         const std::string name = player.name();
-        (void)player.follow(stage, starts, {}, RandomMusic::kGameTracks);
+        (void)player.follow(stage, starts, {}, random_rules(RandomMusic::kGameTracks));
         check(player.name() == name, "a random pick stays until the next start");
         check(names.empty() || names.back() != name, "no random track twice in a row");
         names.push_back(name);
     }
     check(audible, "random game tracks can be heard");
-    check(!player.follow(game_over, 12u, {}, RandomMusic::kBoth) && player.name() == "OVER",
+    check(!player.follow(game_over, 12u, {}, random_rules(RandomMusic::kBoth)) && player.name() == "OVER",
           "short pieces stay original");
-    check(!player.follow(-1, 13u, {}, RandomMusic::kBoth) && player.name().empty(),
+    check(!player.follow(-1, 13u, {}, random_rules(RandomMusic::kBoth)) && player.name().empty(),
           "silence stays silent");
+}
+
+// Files that end while the game's track goes on, folders, favorites and the two buttons.
+void test_music_goes_on(const std::string& rom_path) {
+    using namespace recca::platform;
+    const auto image = std::make_unique<RomImage>();
+    if (load_rom(rom_path, *image) != RomLoadError::kNone) {
+        return;
+    }
+    const std::filesystem::path folder =
+        std::filesystem::temp_directory_path() / "recca_test_music";
+    std::filesystem::remove_all(folder);
+    std::filesystem::create_directories(folder / "short");
+    constexpr u8 kShortSong = 19u; // "stage clear", which ends after some seconds
+    std::vector<u8> nsf = game_nsf(*image);
+    nsf[0x06] = kShortSong;
+    nsf[0x07] = kShortSong;
+    const auto write = [&](const char* name, std::size_t size) {
+        std::ofstream(folder / name, std::ios::binary)
+            .write(reinterpret_cast<const char*>(nsf.data()), static_cast<std::streamsize>(size));
+    };
+    write("short/a.nsf", nsf.size());
+    write("short/b.nsf", nsf.size());
+    write("broken.nsf", 10u);
+    const auto files = std::make_shared<const MusicLibrary>(
+        folder.string(), std::vector<std::string>{"short/a.nsf", "short/b.nsf", "broken.nsf"});
+    const int stage = track_index(3);
+
+    // Plays for some seconds and says which of them had sound, and which names.
+    struct Played {
+        std::vector<bool> sounds;
+        std::set<std::string> names;
+    };
+    const auto play = [&](MusicPlayer& player, const MusicChoice& choice, const MusicRules& rules,
+                          int seconds) {
+        Played played;
+        std::vector<float> samples;
+        for (int second = 0; second < seconds; ++second) {
+            bool sound = false;
+            for (int frame = 0; frame < 60; ++frame) {
+                (void)player.follow(stage, 1u, choice, rules);
+                player.finish_opening();
+                (void)player.render(samples, 800u);
+                sound = sound || std::any_of(samples.begin(), samples.end(),
+                                             [](float sample) { return std::fabs(sample) > 0.01f; });
+            }
+            played.sounds.push_back(sound);
+            played.names.insert(player.name());
+        }
+        return played;
+    };
+    const auto sound_after = [](const Played& played, std::size_t second) {
+        return std::count(played.sounds.begin() + static_cast<std::ptrdiff_t>(second),
+                          played.sounds.end(), true);
+    };
+    constexpr int kSeconds = 40;
+    {
+        MusicPlayer player;
+        player.set_files(files);
+        const Played same = play(player, {"short/a.nsf", 0}, {}, kSeconds);
+        check(sound_after(same, 0u) > 0 && sound_after(same, 20u) > 5,
+              "a file that ends starts again");
+        check(same.names.size() == 1u, "the same one");
+    }
+    MusicRules another;
+    another.another = true;
+    {
+        MusicPlayer player;
+        player.set_files(files);
+        const Played next = play(player, {"short/a.nsf", 0}, another, kSeconds);
+        check(sound_after(next, 20u) > 5 && next.names.size() == 2u,
+              "or the next one in its folder plays");
+    }
+    {
+        MusicPlayer player;
+        player.set_files(files);
+        const Played any = play(player, {"short/", 0}, another, kSeconds);
+        check(sound_after(any, 0u) > 5 && any.names.count("JETTER") == 0u, "any file of a folder");
+        check(any.names.count("broken") == 0u, "and only from there");
+    }
+    {
+        MusicPlayer player;
+        MusicRules favorites;
+        favorites.random = RandomMusic::kFavorites;
+        player.set_files(files);
+        (void)player.follow(stage, 1u, {}, favorites);
+        check(player.name() == "JETTER", "the original without favorites");
+        player.set_favorites({"short/b.nsf"});
+        (void)player.follow(stage, 1u, {}, favorites);
+        check(player.name().rfind("b", 0) == 0u, "they play as soon as there is one");
+
+        // The buttons work with any choice, and also over the original.
+        (void)player.follow(stage, 2u, {}, {});
+        check(player.name() == "JETTER", "the original");
+        check(player.skip(1) && player.name().rfind("b", 0) == 0u, "forward to a favorite");
+        check(player.follow(stage, 2u, {}, {}), "it plays on");
+        check(player.skip(-1) && player.name() == "JETTER", "back to the original");
+        check(!player.follow(stage, 2u, {}, {}), "with the game's own sound");
+    }
+    {
+        MusicPlayer player;
+        check(!player.skip(1), "nothing to skip outside a track");
+        player.set_files(files);
+        (void)play(player, {"broken.nsf", 0}, {}, 1);
+        check(player.name() == "JETTER" && player.broken() == "broken.nsf",
+              "a broken file leaves the original");
+    }
+    std::filesystem::remove_all(folder);
+}
+
+// Every part of a stage can be reached, with the ship as wanted and the ROM unchanged.
+void test_practice(const std::string& rom_path) {
+    using namespace recca::platform;
+    const auto image = std::make_unique<RomImage>();
+    if (load_rom(rom_path, *image) != RomLoadError::kNone) {
+        return;
+    }
+    const auto start = [&](const BootOptions& options) {
+        auto machine = std::make_unique<recca::Machine>();
+        machine->prg = image->prg;
+        machine->chr = image->chr;
+        boot_game(*machine, options, nullptr);
+        return machine;
+    };
+    BootOptions options;
+    options.weapon = 3;
+    options.weapon_level = 2;
+    options.option = 5;
+    for (const int stage : {1, 2, 5}) {
+        options.stage = stage;
+        check(part_count(stage) > 5, "a stage has parts");
+        for (const int part : {1, part_count(stage)}) {
+            options.part = part;
+            const auto machine = start(options);
+            const auto script = machine->ram[recca::game::kScriptPtr]
+                + machine->ram[recca::game::kScriptPtr + 1u] * 0x100;
+            check(stage_part(options) != nullptr && script == stage_part(options)->script,
+                  "the script is at the part");
+            check(machine->prg == image->prg, "the program is as before");
+            check(machine->ram[recca::game::kMainWeapon] == 2u
+                      && machine->ram[recca::game::kMainWeaponLevel] == 1u
+                      && machine->ram[recca::game::kOptionType] == 4u
+                      && (machine->ram[recca::game::kShipFlags + 2u] & 0x80u) != 0u,
+                  "the ship has its weapons");
+            check(machine->ram[recca::game::kGameActive] != 0u, "the game goes on");
+        }
+    }
+    options.part = 99;
+    check(stage_part(options) == nullptr, "a part that is not there");
+    options.part = 1;
+    check(part_count(kStageCount) == 0, "the ending has none");
+    int frames = 0;
+    options.part = part_count(options.stage);
+    auto stopped = std::make_unique<recca::Machine>();
+    stopped->prg = image->prg;
+    stopped->chr = image->chr;
+    boot_game(*stopped, options, nullptr, [&frames] { return ++frames < 10; });
+    check(frames == 10 && stopped->prg == image->prg, "the way can be stopped");
+    options.mode = StartMode::kBossPractice;
+    options.boss = 8;
+    const auto boss = start(options);
+    check(boss->ram[recca::game::kMainWeapon] == 2u, "weapons for a boss, too");
+
+    // Explosions reach the controller: fire at a boss and get hit.
+    RumbleWatch rumble;
+    int hits = 0;
+    bool lost = false;
+    set_infinite_lives(*boss, true);
+    const std::uint32_t last = boss->frame + 1200u;
+    std::uint32_t frame = boss->frame;
+    boss->controller_state = 0x02u;
+    while (boss->frame < last) {
+        recca::run_block(*boss);
+        rumble.look(*boss);
+        if (boss->frame != frame) {
+            frame = boss->frame;
+            const RumbleWatch::Hit hit = rumble.take();
+            hits += hit != RumbleWatch::Hit::kNone ? 1 : 0;
+            lost = lost || hit == RumbleWatch::Hit::kShipLost;
+        }
+    }
+    check(hits > 0 && lost, "a lost ship shakes the controller");
+
+    char text[600];
+    describe_game(*boss, text, sizeof(text));
+    check(std::string(text).find("MiniBoss9Rammer") != std::string::npos
+              || std::string(text).find("Stage4_Script") != std::string::npos,
+          "names in the log");
+    char small[8];
+    describe_game(*boss, small, sizeof(small));
+    check(std::string(small).size() == 7u, "a short buffer");
 }
 
 // The score and speed for the overlay, compared with a short game.
@@ -841,6 +1043,8 @@ int main(int argc, char** argv) {
         test_start_modes(argv[1]);
         test_extra_modes(argv[1]);
         test_sound_groups(argv[1]);
+        test_music_goes_on(argv[1]);
+        test_practice(argv[1]);
         test_nsf_against_game(argv[1]);
         test_music_player(argv[1]);
         test_game_status(argv[1]);

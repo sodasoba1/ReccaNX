@@ -127,8 +127,8 @@ Addresses parse(const std::string& text) {
         std::string kind;
         int bank = 0;
         int address = 0;
-        if (!(words >> kind) || kind[0] == '#') {
-            continue;
+        if (!(words >> kind) || kind[0] == '#' || kind == "rom" || kind == "info") {
+            continue; // the last two are for main.cpp and the port
         }
         words >> std::dec >> bank >> std::hex >> address;
         if (kind == "code" || kind == "unused") {

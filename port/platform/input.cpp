@@ -42,6 +42,8 @@ const char* pad_action_name(PadAction action) {
     case PadAction::kSelect: return "SELECT";
     case PadAction::kStart: return "START";
     case PadAction::kMenu: return "MENU";
+    case PadAction::kPreviousMusic: return "MUSIC BACK";
+    case PadAction::kNextMusic: return "NEXT MUSIC";
     case PadAction::kCount: break;
     }
     return "?";

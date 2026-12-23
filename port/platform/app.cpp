@@ -14,6 +14,8 @@
 #include "platform/controls.hpp"
 #include "platform/display.hpp"
 #include "platform/file_picker.hpp"
+#include "platform/game_state.hpp"
+#include "platform/hitboxes.hpp"
 #include "platform/jukebox.hpp"
 #include "platform/logger.hpp"
 #include "platform/music.hpp"
@@ -69,6 +71,7 @@ constexpr std::uint32_t kFpsInterval = 30u;       // frames between FPS updates
 constexpr std::uint32_t kScoreSettleFrames = 120u;
 constexpr int kMessageFrames = 120;
 constexpr int kStartMessageFrames = 240;
+constexpr std::size_t kStateText = 600u;          // for describe_game()
 
 bool write_ppm(const std::string& path, const std::uint8_t* rgba, int width, int height) {
     std::FILE* file = std::fopen(path.c_str(), "wb");
@@ -94,6 +97,11 @@ Logger* active_log = nullptr;
 void log_trap(const char* message) {
     if (active_log != nullptr) {
         active_log->error("%s", message);
+        if (const Machine* const machine = reported_machine()) {
+            char state[kStateText];
+            describe_game(*machine, state, sizeof(state));
+            active_log->error("game: %s", state);
+        }
     }
 }
 
@@ -280,6 +288,20 @@ private:
     void update_lives();
     void show_message(const std::string& text, int frames);
     void present_game();
+    void start_part(const BootOptions& boot_options);
+    void skip_music(int direction);
+    void shake();
+    struct Shake {
+        float heavy = 0.0f; // 0..1
+        float light = 0.0f;
+        double milliseconds = 0.0;
+    };
+    void start_shaking(const Shake& shake);
+    void end_shaking();
+    void send_vibration(float heavy, float light);
+    void keep_loadout();
+    Area game_area() const;
+    void draw_grid(const Theme& theme);
     void watch_status_line();
     Display::Lines shown_lines() const;
     std::vector<Pill> overlay_pills(bool samples) const;
@@ -304,8 +326,14 @@ private:
     void play_jukebox(std::size_t frames);
     bool jukebox_key(UiKey key);
     void find_music();
-    void leave_jukebox();
     bool arrange_key(UiKey key);
+    bool arranging() const { return menu_.is_open() && menu_.page() == MenuPage::kArrange; }
+    bool status_shown() const;
+    const PlacedBox* marked_box() const;
+    void choose_box(int x, int y);
+    void keep_boxes();
+    void carry(float x, float y, bool to_line);
+    void carry_held(Uint32 now_ms);
     void join_nearest();
 
     int finish();
@@ -350,6 +378,12 @@ private:
     Canvas canvas_;
     MenuView menu_view_;
     OverlayView overlay_view_;
+    // The box that is being moved, before it snaps to the grid
+    bool carried_ = false;
+    float carried_x_ = 0.0f;
+    float carried_y_ = 0.0f;
+    Uint32 held_since_ = 0; // a direction, 0 for none
+    Uint32 held_at_ = 0;    // the last step
     Uint64 presented_at_ = 0;
     std::string shown_background_;    // the file that display_ has
     std::string message_;
@@ -376,6 +410,24 @@ private:
     std::uint32_t logged_slow_ = 0; // machine_.slow_frames at the last state line
     Machine machine_;
     std::unique_ptr<Machine> saved_state_;
+    // The last part that was started, just after it began, for the next try
+    struct PartStart {
+        std::unique_ptr<Machine> machine;
+        int stage = 0;
+        int part = 0;
+        bool enemy_00 = false;
+        bool enemy_3e = false;
+    };
+    PartStart part_start_;
+    bool loadout_pending_ = false; // take_loadout() once the stage runs
+    bool own_loadout_ = false;     // and again for each new ship
+    bool ship_lost_ = false;
+    BossHealth boss_;
+    std::vector<HitBox> hitboxes_; // of the picture
+    RumbleWatch rumble_;
+    Shake shake_;
+    Uint64 shake_start_ = 0;
+    bool shaking_ = false;
     FrameClock clock_;
 
     // Shared with the workers between Worker::start() and wait()
@@ -511,6 +563,8 @@ void Frontend::load_music() {
     jukebox_.set_can_find(options_.ask_text != nullptr);
     if (!options_.favorites_path.empty()) {
         jukebox_.set_favorites(load_favorites(options_.favorites_path));
+        music_.set_favorites(jukebox_.favorites());
+        listen_music_.set_favorites(jukebox_.favorites());
     }
     music_scan_start_ = SDL_GetTicks64();
     music_scanner_ = std::make_unique<MusicScanner>(options_.music_directory,
@@ -539,8 +593,8 @@ void Frontend::check_music_scan() {
 // takes a moment, so do it before play.
 void Frontend::prepare_music() {
     if (audio_.is_open() && !use_route_
-        && (settings_.random_music == RandomMusic::kGameTracks
-            || settings_.random_music == RandomMusic::kBoth)) {
+        && (settings_.music_rules.random == RandomMusic::kGameTracks
+            || settings_.music_rules.random == RandomMusic::kBoth)) {
         music_.prepare_game_tracks(base_prg_, base_chr_);
     }
 }
@@ -661,6 +715,7 @@ void Frontend::start_image(const RomImage& image, const std::string& source) {
         machine_.input_for_frame = [this](std::uint32_t frame) { return route_(frame); };
     }
     saved_state_.reset();
+    part_start_ = {};
     menu_.set_state_available(false);
     menu_.close();
     status_.clear();
@@ -696,13 +751,58 @@ BootOptions Frontend::launch_options() const {
     return result;
 }
 
+// The way to a part takes a moment, so the start of the last one is kept.
+void Frontend::start_part(const BootOptions& boot_options) {
+    const auto same = [&] {
+        return part_start_.machine != nullptr && part_start_.stage == boot_options.stage
+            && part_start_.part == boot_options.part && part_start_.enemy_00 == settings_.enemy_00
+            && part_start_.enemy_3e == settings_.enemy_3e;
+    };
+    if (same()) {
+        const std::uint32_t starts = machine_.music_starts;
+        machine_ = *part_start_.machine;
+        machine_.music_starts = starts + 1u; // the music starts again, too
+        apply_chr();
+        take_loadout(machine_, boot_options);
+        return;
+    }
+    const Uint64 start = SDL_GetPerformanceCounter();
+    Uint64 shown = 0;
+    const std::string text = std::string("ON THE WAY TO ") + stage_name(boot_options.stage)
+        + ", PART " + std::to_string(boot_options.part);
+    boot_game(machine_, boot_options, have_scores_ ? &scores_ : nullptr, [&] {
+        constexpr double kPictureMs = 100.0;
+        if (shown == 0 || clock_.ms_since(shown) >= kPictureMs) {
+            shown = SDL_GetPerformanceCounter();
+            const std::string dots(static_cast<std::size_t>(clock_.ms_since(start) / 400.0) % 4u, '.');
+            draw_message(new_canvas(), theme(), text + dots);
+            display_.present(nullptr, 0, 0, {}, settings_, &canvas_);
+        }
+        return true;
+    });
+    log_.info("part reached: game_frame=%u after %.0f ms", machine_.frame, clock_.ms_since(start));
+    part_start_ = {std::make_unique<Machine>(machine_), boot_options.stage, boot_options.part,
+                   settings_.enemy_00, settings_.enemy_3e};
+}
+
 void Frontend::boot(const BootOptions& boot_options) {
-    log_.info("boot: mode=%s stage=%d boss=%d", start_mode_name(boot_options.mode),
-              boot_options.stage, boot_options.boss);
+    log_.info("boot: mode=%s stage=%d part=%d boss=%d (%s) weapon=%d.%d option=%d",
+              start_mode_name(boot_options.mode), boot_options.stage, boot_options.part,
+              boot_options.boss, boss_name(boot_options.boss), boot_options.weapon,
+              boot_options.weapon_level, boot_options.option);
     apply_chr();
     place_unused_enemies(machine_, base_prg_, settings_.enemy_00 && !use_route_,
                          settings_.enemy_3e && !use_route_);
-    boot_game(machine_, boot_options, have_scores_ ? &scores_ : nullptr);
+    if (stage_part(boot_options) != nullptr) {
+        start_part(boot_options);
+    } else {
+        boot_game(machine_, boot_options, have_scores_ ? &scores_ : nullptr);
+    }
+    own_loadout_ = (boot_options.mode == StartMode::kNormal
+                    || boot_options.mode == StartMode::kBossPractice)
+        && (boot_options.weapon > 0 || boot_options.option > 0) && !use_route_;
+    loadout_pending_ = own_loadout_ && !ship_is_ready(machine_);
+    ship_lost_ = false;
     in_intro_ = boot_options.mode == StartMode::kIntro && !use_route_;
     logo_pending_ = in_intro_ && settings_.show_logo;
     restore_scores_ = have_scores_; // for the modes that start before the table exists
@@ -808,6 +908,14 @@ void Frontend::render_job() {
     recca::framebuffer_to_rgba(framebuffer_, palette_, picture_.rgba.data());
 }
 
+// Close to the loudest sound there is, a file and the effects together would crackle.
+float softened(float sample) {
+    constexpr float kFree = 0.8f; // below this nothing changes
+    const float size = std::fabs(sample);
+    return size <= kFree ? sample
+        : std::copysign(kFree + (1.0f - kFree) * std::tanh((size - kFree) / (1.0f - kFree)), sample);
+}
+
 void Frontend::audio_job() {
     if (listening_) {
         listen_job();
@@ -819,7 +927,7 @@ void Frontend::audio_job() {
         && music_.follow(track, machine_.music_starts,
                          track < 0 ? MusicChoice{}
                                    : settings_.music[static_cast<std::size_t>(track)],
-                         settings_.random_music);
+                         settings_.music_rules);
     const double music_gain = settings_.music_volume / 10.0;
     machine_.apu.set_gains(replaced ? 0.0 : music_gain, settings_.effects_volume / 10.0);
     machine_.flush_audio();
@@ -831,7 +939,7 @@ void Frontend::audio_job() {
         music_.set_channel_options(settings_.channels);
         (void)music_.render(music_samples_, stereo_.size() / 2u);
         for (std::size_t i = 0; i < stereo_.size(); ++i) {
-            stereo_[i] += music_samples_[i] * static_cast<float>(music_gain);
+            stereo_[i] = softened(stereo_[i] + music_samples_[i] * static_cast<float>(music_gain));
         }
     }
     stage_.process(stereo_, settings_.stage);
@@ -859,7 +967,8 @@ void Frontend::listen_job() {
         }
     } else {
         listen_track_ = -1;
-        (void)listen_music_.follow(track, 0u, menu_.music(), RandomMusic::kOff);
+        (void)listen_music_.follow(track, 0u, menu_.music(),
+                                    {RandomMusic::kOff, kWholeFolder, settings_.music_rules.another});
     }
     (void)listen_music_.render(music_samples_, frames);
     push_listened(1.0f);
@@ -969,14 +1078,6 @@ void Frontend::find_music() {
     }
 }
 
-// What plays in the jukebox becomes the choice for the track on the MUSIC page.
-void Frontend::leave_jukebox() {
-    if (menu_.choosing_music() && jukebox_.playing_file()) {
-        const Jukebox::Track& track = *jukebox_.current();
-        menu_.set_music({track.choice.file, track.number.song});
-    }
-}
-
 // Everything but the menu button belongs to the jukebox on its page, and B while there
 // is a folder to leave.
 bool Frontend::jukebox_key(UiKey key) {
@@ -986,7 +1087,9 @@ bool Frontend::jukebox_key(UiKey key) {
     case UiKey::kLeft: jukebox_.adjust(settings_.jukebox, -1); return true;
     case UiKey::kRight: jukebox_.adjust(settings_.jukebox, 1); return true;
     case UiKey::kAccept:
-        if (jukebox_.focus() == Jukebox::Focus::kFind) {
+        if (MusicChoice choice; jukebox_.pick(choice)) {
+            menu_.take_music(settings_, choice);
+        } else if (jukebox_.focus() == Jukebox::Focus::kFind) {
             find_music();
         } else {
             jukebox_.activate(settings_.jukebox);
@@ -995,14 +1098,17 @@ bool Frontend::jukebox_key(UiKey key) {
     case UiKey::kSmaller: jukebox_.jump(-1); return true;
     case UiKey::kLarger: jukebox_.jump(1); return true;
     case UiKey::kBack:
-        if (!(menu_.choosing_music() && jukebox_.playing_file())
-            && jukebox_.leave_folder(settings_.jukebox)) {
+        return jukebox_.leave_folder(settings_.jukebox);
+    case UiKey::kPageUp: jukebox_.jump_page(-1); return true;
+    case UiKey::kPageDown: jukebox_.jump_page(1); return true;
+    case UiKey::kJoin:
+        if (!jukebox_.toggle_favorite(settings_.jukebox)) {
             return true;
         }
-        leave_jukebox();
-        return false;
-    case UiKey::kJoin:
-        if (jukebox_.toggle_favorite(settings_.jukebox) && !options_.favorites_path.empty()) {
+        synthesizer_->wait(); // it uses the players
+        music_.set_favorites(jukebox_.favorites());
+        listen_music_.set_favorites(jukebox_.favorites());
+        if (!options_.favorites_path.empty()) {
             files_.post([path = options_.favorites_path, favorites = jukebox_.favorites(), this] {
                 if (!save_favorites(path, favorites)) {
                     log_.error("cannot write %s", path.c_str());
@@ -1038,12 +1144,155 @@ void Frontend::join_nearest() {
     menu_.join(settings_, &neighbor);
 }
 
+const PlacedBox* Frontend::marked_box() const {
+    const auto& items = settings_.overlay.items();
+    const auto found = std::find_if(items.begin(), items.end(), [this](const OverlayItem& item) {
+        return item.part == menu_.part();
+    });
+    return overlay_view_.box_of(static_cast<std::size_t>(found - items.begin()));
+}
+
+void Frontend::choose_box(int x, int y) {
+    const PlacedBox* const box = marked_box();
+    const int next = box == nullptr ? -1 : overlay_view_.toward(box->leader, x, y);
+    if (next < 0) {
+        menu_.choose_next(settings_, x + y);
+    } else {
+        menu_.choose(settings_, settings_.overlay.items()[static_cast<std::size_t>(next)].part);
+    }
+}
+
+// The user moves one box, so all others stay where they are from now on.  Those in the
+// status line belong to its panel.
+void Frontend::keep_boxes() {
+    const Area screen{0.0f, 0.0f, canvas_.width(), canvas_.height()};
+    std::vector<std::pair<OverlayPart, Area>> free;
+    for (const PlacedBox& box : overlay_view_.boxes()) {
+        const OverlayItem& item = settings_.overlay.items()[box.leader];
+        const bool first = std::none_of(free.begin(), free.end(), [&](const auto& other) {
+            return other.first == item.part;
+        });
+        if (item.pinned || !first) {
+            continue;
+        }
+        // Pinned boxes do not get smaller by themselves; this one may have.
+        const int size = static_cast<int>(box.font) - static_cast<int>(Font::kOverlayTiny) + 1;
+        const int usual = static_cast<int>(settings_.overlay_size) + 1;
+        const bool marked = item.part == menu_.part();
+        if ((marked || !in_status_line(box.place)) && size != (item.size > 0 ? item.size : usual)) {
+            settings_.overlay.item(item.part).size =
+                std::clamp(size, 1, static_cast<int>(OverlaySize::kCount));
+        }
+        if (!marked && !in_status_line(box.place)) {
+            free.emplace_back(item.part, box.area);
+        }
+    }
+    for (const auto& [part, area] : free) {
+        settings_.overlay.pin(part, area, screen);
+    }
+}
+
+// Move the carried box.  With to_line one step: to the next line of the grid.
+void Frontend::carry(float x, float y, bool to_line) {
+    const PlacedBox* const box = marked_box();
+    if (box == nullptr) {
+        return;
+    }
+    const Area screen{0.0f, 0.0f, canvas_.width(), canvas_.height()};
+    Area area = box->area;
+    if (!carried_ || to_line) {
+        carried_x_ = area.x;
+        carried_y_ = area.y;
+    }
+    if (!carried_) {
+        carried_ = true;
+        keep_boxes();
+    }
+    const float grid = static_cast<float>(kGrids[settings_.overlay_grid]);
+    // The edge that points to the side of the screen snaps, or the middle.
+    const auto place = [&](float& at, float step, float size, float whole, bool has_middle) {
+        const float limit = std::max(whole - size, 0.0f);
+        const auto part_of = [&](float from) {
+            const float middle = from + size / 2.0f;
+            return has_middle ? (middle < whole / 3.0f ? 0.0f : middle <= whole * 2.0f / 3.0f ? 0.5f : 1.0f)
+                              : (middle < whole / 2.0f ? 0.0f : 1.0f);
+        };
+        if (grid <= 0.0f) {
+            at = std::clamp(at + step, 0.0f, limit);
+            return at;
+        }
+        const auto line_of = [&](float from) { // in lines from the middle of the screen
+            return (from + size * part_of(from) - whole / 2.0f) / grid;
+        };
+        const auto on_line = [&](float from, float line) {
+            return whole / 2.0f + line * grid - size * part_of(from);
+        };
+        if (to_line && step != 0.0f) {
+            constexpr float kOnLine = 0.07f; // the numbers are rounded when they are saved
+            const float line = line_of(at);
+            at = on_line(at, step > 0.0f ? std::floor(line + kOnLine) + 1.0f
+                                         : std::ceil(line - kOnLine) - 1.0f);
+            at = std::clamp(at, 0.0f, limit);
+            return at;
+        }
+        at = std::clamp(at + step, 0.0f, limit);
+        if (step == 0.0f) {
+            return at;
+        }
+        return at <= 0.0f || at >= limit
+            ? at : std::clamp(on_line(at, std::round(line_of(at))), 0.0f, limit);
+    };
+    const float new_x = place(carried_x_, x, area.width, screen.width, true);
+    const float new_y = place(carried_y_, y, area.height, screen.height, false);
+    area.x = x != 0.0f ? new_x : area.x;
+    area.y = y != 0.0f ? new_y : area.y;
+    menu_.put(settings_, area, screen);
+}
+
+// A held direction moves the box every frame, faster and faster.
+void Frontend::carry_held(Uint32 now_ms) {
+    constexpr Uint32 kWaitMs = 180u; // until then it was a press, for one step
+    constexpr float kSlow = 70.0f;   // in units per second
+    constexpr float kFast = 340.0f;
+    constexpr float kFasterMs = 900.0f;
+    float x = 0.0f;
+    float y = 0.0f;
+    controls_.direction(x, y);
+    if (x == 0.0f && y == 0.0f) {
+        held_since_ = 0;
+        return;
+    }
+    if (held_since_ == 0) {
+        held_since_ = std::max(now_ms, 1u);
+        held_at_ = now_ms;
+        return;
+    }
+    const Uint32 held = now_ms - held_since_;
+    const float seconds = std::min(static_cast<float>(now_ms - held_at_) / 1000.0f, 0.05f);
+    held_at_ = now_ms;
+    if (held < kWaitMs) {
+        return;
+    }
+    const float faster = std::min(static_cast<float>(held - kWaitMs) / kFasterMs, 1.0f);
+    const float step = (kSlow + (kFast - kSlow) * faster) * seconds;
+    carry(x * step, y * step, false);
+}
+
 bool Frontend::arrange_key(UiKey key) {
+    const int x = key == UiKey::kLeft ? -1 : key == UiKey::kRight ? 1 : 0;
+    const int y = key == UiKey::kUp ? -1 : key == UiKey::kDown ? 1 : 0;
+    if (x != 0 || y != 0) {
+        if (menu_.carrying()) {
+            carry(static_cast<float>(x), static_cast<float>(y), true);
+        } else {
+            choose_box(x, y);
+        }
+        return true;
+    }
+    carried_ = false; // its size may change, or another one is next
     switch (key) {
-    case UiKey::kUp: menu_.arrange(settings_, 0, -1); return true;
-    case UiKey::kDown: menu_.arrange(settings_, 0, 1); return true;
-    case UiKey::kLeft: menu_.arrange(settings_, -1, 0); return true;
-    case UiKey::kRight: menu_.arrange(settings_, 1, 0); return true;
+    case UiKey::kPageUp: menu_.step_grid(settings_, -1); return true;
+    case UiKey::kPageDown: menu_.step_grid(settings_, 1); return true;
     case UiKey::kSmaller: menu_.resize(settings_, -1); return true;
     case UiKey::kLarger: menu_.resize(settings_, 1); return true;
     case UiKey::kJoin: join_nearest(); return true;
@@ -1059,6 +1308,7 @@ void Frontend::menu_key(UiKey key) {
         return;
     }
     const MenuPage page = menu_.page();
+    const Rumble rumble = settings_.rumble;
     MenuAction action = MenuAction::kNone;
     switch (key) {
     case UiKey::kUp:
@@ -1088,11 +1338,15 @@ void Frontend::menu_key(UiKey key) {
         return;
     }
     if (menu_.page() == MenuPage::kJukebox && page != MenuPage::kJukebox) {
+        jukebox_.set_picking(menu_.picking());
         jukebox_.open(settings_.jukebox);
     }
     apply_chr();
     apply_palette();
     apply_background();
+    if (settings_.rumble != rumble) {
+        start_shaking({0.8f, 0.6f, 300.0}); // to feel the choice
+    }
     render_job(); // show changed picture options at once
     if (!menu_.is_open()) {
         leave_menu();
@@ -1111,7 +1365,15 @@ void Frontend::run_menu_action(MenuAction action) {
         break;
     case MenuAction::kLoadState:
         if (saved_state_ != nullptr) {
+            // The same music goes on instead of starting again.
+            const std::uint8_t track = machine_.music_track;
+            const std::uint32_t starts = machine_.music_starts;
             machine_ = *saved_state_;
+            if (machine_.music_track == track) {
+                machine_.music_starts = starts;
+            } else {
+                machine_.music_starts = starts + 1u;
+            }
             apply_chr();
             audio_.stop();
             show_message("STATE LOADED", kMessageFrames);
@@ -1180,6 +1442,10 @@ void Frontend::handle_events() {
             menu_key(key);
         } else if (mode_ == Mode::kGame && key == UiKey::kMenu) {
             open_menu();
+        } else if (mode_ == Mode::kGame && key == UiKey::kPreviousMusic) {
+            skip_music(-1);
+        } else if (mode_ == Mode::kGame && key == UiKey::kNextMusic) {
+            skip_music(1);
         } else if (mode_ == Mode::kGame && key == UiKey::kEscape) {
             mode_ = Mode::kQuit;
         }
@@ -1199,8 +1465,89 @@ void Frontend::handle_events() {
         }
     }
     const UiKey repeated = controls_.repeat(SDL_GetTicks());
-    if (repeated != UiKey::kNone) {
+    const bool carrying = mode_ == Mode::kGame && arranging() && menu_.carrying();
+    if (carrying) {
+        carry_held(SDL_GetTicks());
+    } else {
+        carried_ = false;
+        held_since_ = 0;
+    }
+    const bool direction = repeated == UiKey::kLeft || repeated == UiKey::kRight
+        || repeated == UiKey::kUp || repeated == UiKey::kDown;
+    if (repeated != UiKey::kNone && !(carrying && direction)) {
         dispatch(repeated);
+    }
+}
+
+// Another tune while the game goes on.  The sound worker rests now.
+void Frontend::skip_music(int direction) {
+    if (!audio_.is_open() || use_route_) {
+        return;
+    }
+    if (music_.skip(direction)) {
+        show_message(music_.name(), kMessageFrames);
+    } else if (track_index(machine_.music_track) >= 0) {
+        show_message(settings_.music_files == nullptr ? "STILL READING THE MUSIC FOLDER"
+                                                      : "THERE IS NO MUSIC IN THE FOLDER",
+                     kMessageFrames);
+    }
+}
+
+// A new ship gets the weapons that were chosen for the practice, too.
+void Frontend::keep_loadout() {
+    constexpr std::uint8_t kExploding = 1u;
+    const std::uint8_t type = machine_.ram[game::kShipType];
+    if (own_loadout_ && !loadout_pending_ && ship_lost_ && type == 0u
+        && machine_.ram[game::kGameActive] != 0u) {
+        take_loadout(machine_, settings_.boot);
+    }
+    ship_lost_ = type == kExploding;
+}
+
+void Frontend::shake() {
+    const RumbleWatch::Hit hit = rumble_.take();
+    if (hit == RumbleWatch::Hit::kNone || use_route_
+        || (machine_.ram[kDemoFlag] & 0x80u) != 0u) {
+        return;
+    }
+    switch (hit) {
+    case RumbleWatch::Hit::kSmall: start_shaking({0.25f, 0.45f, 70.0}); break;
+    case RumbleWatch::Hit::kBig: start_shaking({0.65f, 0.55f, 180.0}); break;
+    default: start_shaking({1.0f, 0.8f, 450.0}); break;
+    }
+}
+
+// For the setting OFF nothing starts.  A weaker one does not cut a stronger one short.
+void Frontend::start_shaking(const Shake& shake) {
+    constexpr float kSoft = 0.55f;
+    if (settings_.rumble == Rumble::kOff
+        || (shaking_ && clock_.ms_since(shake_start_) < shake_.milliseconds
+            && shake.heavy + shake.light < shake_.heavy + shake_.light)) {
+        return;
+    }
+    const float force = settings_.rumble == Rumble::kStrong ? 1.0f : kSoft;
+    shake_ = shake;
+    shake_start_ = SDL_GetPerformanceCounter();
+    shaking_ = true;
+    send_vibration(shake.heavy * force, shake.light * force);
+}
+
+// Once per pass of the loop, also in the menu.
+void Frontend::end_shaking() {
+    if (shaking_ && clock_.ms_since(shake_start_) >= shake_.milliseconds) {
+        shaking_ = false;
+        send_vibration(0.0f, 0.0f);
+    }
+}
+
+void Frontend::send_vibration(float heavy, float light) {
+    if (!options_.vibrate) {
+        controls_.rumble(heavy, light);
+        return;
+    }
+    const std::string report = options_.vibrate(heavy, light);
+    if (!report.empty()) {
+        log_.info("%s", report.c_str());
     }
 }
 
@@ -1269,10 +1616,16 @@ void Frontend::watch_status_line() {
 
 constexpr int kFieldLines = 208; // above the status line
 
+// While the overlay is changed, the screen is as it will be during play.
+bool Frontend::status_shown() const {
+    return has_status_ || arranging()
+        || (menu_.is_open() && menu_.page() == MenuPage::kOverlayText);
+}
+
 Display::Lines Frontend::shown_lines() const {
     constexpr int kCropped = 8;
     const int first = settings_.crop_edges ? kCropped : 0;
-    const int last = settings_.status_line == StatusLine::kCutOff && has_status_ ? kFieldLines
+    const int last = settings_.status_line == StatusLine::kCutOff && status_shown() ? kFieldLines
                                                          : static_cast<int>(kGameHeight) - first;
     return {first, last - first};
 }
@@ -1293,7 +1646,18 @@ Viewport Frontend::game_view() const {
     int height = 0;
     display_.output_size(width, height);
     return compute_viewport(width, height, kGameWidth, shown_lines().count, settings_.scaling,
-                            settings_.aspect);
+                            settings_.aspect, settings_.picture_side, settings_.picture_size);
+}
+
+// The same on the canvas.
+Area Frontend::game_area() const {
+    int width = 0;
+    int height = 0;
+    display_.output_size(width, height);
+    const Viewport view = game_view();
+    const float unit = canvas_.width() / static_cast<float>(width);
+    return {static_cast<float>(view.x) * unit, static_cast<float>(view.y) * unit,
+            static_cast<float>(view.width) * unit, static_cast<float>(view.height) * unit};
 }
 
 // Just enough detail for the screen; the worker rests while this runs.
@@ -1306,7 +1670,7 @@ void Frontend::choose_smooth_scale() {
 
 // The panel over the game's status line on the canvas, or false when there is none.
 bool Frontend::covered_line(Area& area) const {
-    if (settings_.status_line != StatusLine::kCovered || !has_status_) {
+    if (settings_.status_line != StatusLine::kCovered || !status_shown()) {
         return false;
     }
     int width = 0;
@@ -1372,19 +1736,32 @@ std::vector<Pill> Frontend::overlay_pills(bool samples) const {
         case OverlayPart::kButtons:
             pill.buttons = machine_.controller_state;
             break;
+        case OverlayPart::kBoss:
+            if (boss_.fighting()) {
+                pill.label = boss_.name();
+                pill.level = boss_.level();
+                pill.value = boss_.points() > 0 ? std::to_string(boss_.points()) : "";
+                pill.glows = true;
+            }
+            break;
         case OverlayPart::kCount:
             break;
         }
         if (samples && pill.empty()) {
             constexpr const char* kSamples[] = {"60 FPS", "MUSIC NAME", "0012300", "0098700", "3",
-                                                "", "2", "01:23:45", ""};
+                                                "", "2", "01:23:45", "", "40"};
             static_assert(sizeof(kSamples) / sizeof(kSamples[0]) == kOverlayParts);
             pill.value = kSamples[static_cast<std::size_t>(item.part)];
             pill.marks = item.part == OverlayPart::kEnergy ? 5
                 : item.part == OverlayPart::kSpeed ? 2 : -1;
+            if (item.part == OverlayPart::kBoss) {
+                pill.label = "BOSS";
+                pill.level = 0.6f;
+            }
         }
         pill.place = item.place;
         pill.joined = item.joined;
+        pill.pinned = item.pinned;
         pill.x = static_cast<float>(item.x);
         pill.y = static_cast<float>(item.y);
         pill.size = item.size;
@@ -1407,9 +1784,6 @@ void Frontend::draw_arranging(const Theme& theme) {
     if (box == nullptr) {
         return;
     }
-    OverlayItem& item = settings_.overlay.item(menu_.part());
-    item.x = static_cast<int>(std::lround(box->x));
-    item.y = static_cast<int>(std::lround(box->y));
     const Area around{box->area.x - 4.0f, box->area.y - 4.0f, box->area.width + 8.0f,
                       box->area.height + 8.0f};
     canvas_.set_layer(0.0f, 0.0f, 1.0f);
@@ -1417,9 +1791,27 @@ void Frontend::draw_arranging(const Theme& theme) {
                   menu_.carrying() ? theme.second : theme.text);
 }
 
+void Frontend::draw_grid(const Theme& theme) {
+    const float grid = static_cast<float>(kGrids[settings_.overlay_grid]);
+    if (!menu_.carrying() || grid <= 0.0f) {
+        return;
+    }
+    canvas_.set_layer(0.0f, 0.0f, 1.0f);
+    const Color color = with_opacity(theme.text, 0.13f);
+    // From the middle, so that both sides are alike.
+    for (float x = std::fmod(canvas_.width() / 2.0f, grid); x < canvas_.width(); x += grid) {
+        canvas_.box({x, 0.0f, 0.5f, canvas_.height()}, 0.0f, color);
+    }
+    for (float y = std::fmod(canvas_.height() / 2.0f, grid); y < canvas_.height(); y += grid) {
+        canvas_.box({0.0f, y, canvas_.width(), 0.5f}, 0.0f, color);
+    }
+}
+
 void Frontend::draw_overlay(const Theme& theme, float elapsed, const Area* status_line) {
-    overlay_view_.draw(canvas_, theme, settings_.overlay_size, settings_.overlay_boxes,
-                       overlay_pills(menu_.is_open()), elapsed, settings_.motion, status_line);
+    const Area game = game_area();
+    overlay_view_.draw(canvas_, theme, settings_.overlay_size, settings_.overlay_look,
+                       overlay_pills(menu_.is_open()), elapsed, settings_.motion, status_line,
+                       settings_.overlay_beside ? &game : nullptr);
     if (message_frames_ > 0 && !menu_.is_open()) {
         constexpr float kFadeFrames = 10.0f;
         const int from_end = std::min(message_frames_, message_length_ - message_frames_ + 1);
@@ -1437,6 +1829,13 @@ void Frontend::present_game() {
             / static_cast<float>(SDL_GetPerformanceFrequency()), 0.05f);
     presented_at_ = now;
     const Theme colors = theme();
+    // The page about the overlay's text is at the left, so show the overlay beside a game
+    // there on the other side.
+    const Side side = settings_.picture_side;
+    if (menu_.is_open() && menu_.page() == MenuPage::kOverlayText && settings_.overlay_beside
+        && side != Side::kLeft) {
+        settings_.picture_side = Side::kLeft;
+    }
     menu_view_.advance(menu_, settings_, elapsed);
     (void)new_canvas();
     choose_smooth_scale();
@@ -1446,20 +1845,30 @@ void Frontend::present_game() {
         canvas_.set_layer(0.0f, 0.0f, 1.0f);
         draw_status_panel(canvas_, colors, line);
     }
-    const bool arranging = menu_.is_open() && menu_.page() == MenuPage::kArrange;
-    if (!menu_.is_open() || arranging || menu_.page() == MenuPage::kOverlayText) {
+    if (settings_.hitboxes && machine_.ram[game::kGameActive] != 0u) {
+        const Display::Lines lines = shown_lines();
+        canvas_.set_layer(0.0f, 0.0f, 1.0f);
+        draw_hitboxes(canvas_, hitboxes_, game_area(), lines.first, lines.count);
+    }
+    if (arranging()) {
+        draw_grid(colors);
+    }
+    if (!menu_.is_open() || arranging() || menu_.page() == MenuPage::kOverlayText) {
         draw_overlay(colors, elapsed, covered ? &line : nullptr);
     }
-    if (arranging) {
+    if (arranging()) {
         draw_arranging(colors);
     }
     const Display::Inset* inset = nullptr;
     if (menu_view_.visible()) {
-        menu_view_.draw(canvas_, colors, menu_, settings_, jukebox_);
+        const PlacedBox* const box = arranging() ? marked_box() : nullptr;
+        menu_view_.draw(canvas_, colors, menu_, settings_, jukebox_,
+                        box == nullptr ? nullptr : &box->area);
         inset = menu_inset();
     }
     display_.present(picture_.rgba.data(), picture_.width, picture_.height, shown_lines(),
                      settings_, &canvas_, inset);
+    settings_.picture_side = side;
 }
 
 void Frontend::update_scores() {
@@ -1514,11 +1923,21 @@ void Frontend::step_game() {
         const bool demo = (machine_.ram[kDemoFlag] & 0x80u) != 0u;
         machine_.no_slowdown = settings_.no_slowdown && !demo;
     }
+    // The picture of a frame shows the sprites that the game placed in the frame before.
+    hitboxes_ = find_hitboxes(machine_);
     const std::uint32_t frame = machine_.frame;
     while (machine_.frame == frame && machine_.frame < machine_.frame_limit) {
         in_intro_ = in_intro_ && !finish_intro(machine_, settings_.boot, logo_pending_);
         recca::run_block(machine_);
+        rumble_.look(machine_);
     }
+    if (loadout_pending_ && ship_is_ready(machine_)) {
+        loadout_pending_ = false;
+        take_loadout(machine_, settings_.boot);
+    }
+    keep_loadout();
+    boss_.update(machine_);
+    shake();
     if (machine_.frame == frame) {
         mode_ = Mode::kQuit;
         return;
@@ -1546,7 +1965,8 @@ void Frontend::step_game() {
     update_scores();
     if (music_.broken() != broken_music_) {
         broken_music_ = music_.broken();
-        log_.info("music: cannot play %s, the original plays instead", broken_music_.c_str());
+        log_.info("music: cannot play %s", broken_music_.c_str());
+        show_message("CANNOT PLAY " + music_title(broken_music_), kMessageFrames);
     }
     const Uint64 pause = SDL_GetPerformanceCounter();
     clock_.wait(display_.paced_by_vsync(), options_.wait_for_screen);
@@ -1616,6 +2036,9 @@ void Frontend::log_frame(double late_ms) {
               audio_.gaps(), audio_.late(), width, height, machine_.slow_frames - logged_slow_,
               machine_.no_slowdown ? 1 : 0);
     logged_slow_ = machine_.slow_frames;
+    char state[kStateText];
+    describe_game(machine_, state, sizeof(state));
+    log_.info("game: %s music=%s", state, music_.name().c_str());
     clock_.log = {};
     worst_picture_ms_ = worst_sound_ms_ = 0.0;
     late_lines_ = 0;
@@ -1670,6 +2093,7 @@ int Frontend::run() {
     }, thread_start(HelperThread::kSound));
     previews_ = std::make_unique<PreviewMaker>(thread_start(HelperThread::kPreviews));
     log_startup();
+    set_reported_machine(&machine_);
     apply_background();
     if (!start_first_rom()) {
         return 2;
@@ -1677,6 +2101,7 @@ int Frontend::run() {
 
     while (mode_ != Mode::kQuit) {
         handle_events();
+        end_shaking();
         check_music_scan();
         if (mode_ == Mode::kGame && !menu_.is_open()) {
             step_game();
@@ -1703,6 +2128,10 @@ int Frontend::run() {
 }
 
 int Frontend::finish() {
+    if (shaking_) {
+        send_vibration(0.0f, 0.0f);
+    }
+    set_reported_machine(nullptr);
     const auto frames = static_cast<unsigned long long>(clock_.frames());
     const auto late = static_cast<unsigned long long>(clock_.late());
     const char* const audio = audio_.is_open() ? "on" : "off";

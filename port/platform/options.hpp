@@ -22,6 +22,17 @@ enum class Aspect { kSquare, kNes, kTv, kCount };
 enum class StatusLine { kShown, kCutOff, kCovered, kCount };
 enum class Filter { kNearest, kSharp, kSmooth, kCount };
 
+// The side of the screen that the game is at.
+enum class Side { kMiddle, kLeft, kRight, kCount };
+constexpr int kPictureSizeMax = 100;
+constexpr int kPictureSizeMin = 50;
+constexpr int kPictureSizeStep = 5;
+// The distance between the lines that boxes snap to, in layout units; 0 = none.
+constexpr int kGrids[] = {0, 8, 16, 32};
+constexpr int kGridCount = static_cast<int>(sizeof(kGrids) / sizeof(kGrids[0]));
+// How strongly the controller shakes.
+enum class Rumble { kOff, kSoft, kStrong, kCount };
+
 // Everything the options menu can change.  The defaults show the original
 // picture, so every enhancement is opt-in.
 struct Settings {
@@ -37,14 +48,21 @@ struct Settings {
     bool hd_pack_enabled = true;     // used only when an HD pack is loaded
     bool custom_sprites = true;      // used only when an edited sheet is loaded
     Turn turn = Turn::kOff;          // TATE mode
+    Side picture_side = Side::kMiddle; // where the game is on a wider screen
+    int picture_size = kPictureSizeMax; // percent of the space there is
     std::string background;          // a file in the background folder; empty = black
     // Overlay
     OverlayLayout overlay;
+    // What STATUS LINE was before a part of the overlay went there, plus one; 0 = nothing
+    // to go back to.
+    int status_before = 0;
     OverlayLayout own_overlay;       // comes back after trying the presets
     OverlaySize overlay_size = OverlaySize::kSmall;
     int overlay_font = 0;            // a number in kFaceNames
-    BoxStyle overlay_boxes = BoxStyle::kSolid;
+    OverlayLook overlay_look;
     bool overlay_labels = true;
+    bool overlay_beside = false;     // next to the game where the screen has room for it
+    int overlay_grid = 1;            // a number in kGrids, for moving the boxes
     // Menu look: numbers in kUiColors
     int main_color = kThemes[0].main;
     int second_color = kThemes[0].second;
@@ -57,7 +75,7 @@ struct Settings {
     int music_volume = 10;           // 0..10, the music's share of it
     int effects_volume = 10;         // 0..10
     std::array<MusicChoice, kTrackCount> music; // by game track
-    RandomMusic random_music = RandomMusic::kOff; // for the tracks without a choice
+    MusicRules music_rules;          // for the tracks without a choice, and at the end of a tune
     bool listen = true;              // play the music while choosing it
     // Experimental
     ChannelOptions channels = without_pops();
@@ -68,6 +86,7 @@ struct Settings {
     PadMap pad_map = kDefaultPadMap;
     bool stick = true;               // left stick also moves the ship
     bool turn_controls = false;      // directions turn with the picture
+    Rumble rumble = Rumble::kOff;
     // Game.  The first three decide what a launch and RESET show.
     bool show_intro = true;          // off = straight to the title screen
     bool show_logo = false;          // the unused logo screen, after the intro
@@ -77,6 +96,7 @@ struct Settings {
     bool infinite_lives = false;     // applies to every mode, also mid-game
     bool enemy_00 = false;           // unused enemies in stage 1
     bool enemy_3e = false;
+    bool hitboxes = false;           // show what can hit what
     BootOptions boot;                // the last mode and the choices in the windows
 
     static ChannelOptions without_pops() {
@@ -114,18 +134,19 @@ enum class MenuItem {
     kStageSelect, kBossPractice, kScoreAttack, kTimeAttack, kZankiMode, kSoundTest,
     kStage, kBoss, kTimeLimit, kStartGame,
     kIntro, kLogoScreen, kOpenLastMode, kNoSlowdown, kInfiniteLives, kUnusedEnemies,
-    kEnemy00, kEnemy3E,
-    kScaling, kAspect, kFilters, kCropEdges, kStatusLine, kNoFlicker, kHdPack,
+    kEnemy00, kEnemy3E, kPart, kWeapon, kWeaponLevel, kOption, kHitboxes,
+    kScaling, kAspect, kPictureSide, kPictureSize, kFilters, kCropEdges, kStatusLine, kNoFlicker, kHdPack,
     kCustomSprites, kBackground, kOverlay, kTurn,
     kScreenLook, kScanlines, kDots, kGlow, kCurved, kFilter, kSmoothedTiles,
     // In the order of OverlayPart: left and right change the place, A opens kOverlayPart.
-    kFps, kMusicName, kScore, kHighScore, kLives, kEnergy, kSpeed, kTime, kButtons,
-    kLayout, kArrange, kOverlayText, kOverlayFont, kOverlaySize, kBoxes, kLabels, kPlace, kOrder,
+    kFps, kMusicName, kScore, kHighScore, kLives, kEnergy, kSpeed, kTime, kButtons, kBossHealth,
+    kLayout, kArrange, kOverlayText, kOverlayFont, kOverlaySize, kBoxes, kBoxShape,
+    kFrameWidth, kOutline, kTextColor, kNameColor, kBoxColor, kFrameColor, kBeside, kLabels, kPlace, kOrder,
     kJoin, kPartSize, kMovePart, kPutBack,
     kPalette, kSwapBackground, kSwapSprites, kSample,
     kVolume, kMusicVolume, kEffectsVolume, kChangeMusic,
-    kTrack, kMusicFile, kSong, kUseMusic, kListen, kRandomMusic, kNoPops,
-    kStick, kTurnControls, kPadButtons,
+    kTrack, kMusicFile, kSong, kUseMusic, kListen, kRandomMusic, kMusicFolder, kAtEnd, kNoPops,
+    kStick, kTurnControls, kRumble, kPadButtons,
     // In the order of PadButton
     kPadA, kPadB, kPadX, kPadY, kPadL, kPadR, kPadZL, kPadZR, kPadPlus, kPadMinus, kPadLeftStick,
     kPadRightStick, kPadDefaults,
@@ -181,16 +202,24 @@ public:
     // plays that music until the user turns USE IT on.
     int track() const { return track_; }
     const MusicChoice& music() const { return music_; }
-    void set_music(const MusicChoice& music) { music_ = music; }
-    // The jukebox was opened to choose that music, and B brings it back.
-    bool choosing_music() const { return choosing_music_; }
+    // What the jukebox was opened for.
+    Jukebox::Picking picking() const { return picking_; }
+    // The jukebox's answer: use it and go back.
+    void take_music(Settings& settings, const MusicChoice& music);
     void set_track(const Settings& settings, int track);
 
     // The page that moves the overlay on the screen: A picks up the box of part() and
-    // puts it down, and the directions choose a box or move it.
+    // puts it down.  Which box is next, and where it goes, is up to the caller, who knows
+    // where they are on the screen.
     OverlayPart part() const { return part_; }
     bool carrying() const { return carrying_; }
-    void arrange(Settings& settings, int x, int y);
+    void choose(const Settings& settings, OverlayPart part);
+    // The next box in the list, for when none is in that direction.
+    void choose_next(const Settings& settings, int direction);
+    // The box that is being carried is here now.
+    void put(Settings& settings, const Area& box, const Area& screen);
+    // Another distance between the lines that boxes snap to.
+    void step_grid(Settings& settings, int direction);
     // A larger or smaller text for that box.
     void resize(Settings& settings, int direction);
     // Join that box with another one: first says which of the two goes first.  A box
@@ -217,18 +246,20 @@ private:
     int track_ = 0;
     MusicChoice music_;
     mutable MusicFile music_file_; // about the file of music_, read when it changes
-    bool choosing_music_ = false;
+    Jukebox::Picking picking_ = Jukebox::Picking::kNo;
     OverlayPart part_ = OverlayPart::kFps; // on its page
     bool carrying_ = false;
     bool arrange_from_part_ = false; // where B goes back to
     OverlayPart opened_part_ = OverlayPart::kFps; // the page of this one
-    int start_x_ = 0; // of the box that is being carried
-    int start_y_ = 0;
+    OverlayLayout start_; // before a box was picked up
+    StatusLine start_line_ = StatusLine::kShown;
+    int start_before_ = 0;
     int sample_ = 2; // on the COLORS page: 0 = this game, then all stages and bosses
 
     void show(MenuPage page, int selected);
     // nullptr for the original.
     const MusicFile* music_file(const Settings& settings) const;
+    void change_music(Settings& settings, const MusicChoice& music);
     MenuAction start(Settings& settings, StartMode mode);
 };
 

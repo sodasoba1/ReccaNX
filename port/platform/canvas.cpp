@@ -139,7 +139,7 @@ void Canvas::polygon(const std::vector<Point>& points, const Paint& paint) {
 }
 
 std::vector<Point> Canvas::rounded(const Area& area, float radius) const {
-    constexpr int kSteps = 6; // for a quarter circle
+    const int steps = corner_steps_;
     constexpr float kQuarter = 1.57079633f;
     const Area pixels = to_screen(area);
     const float r = std::min({radius * atlas_.scale(), pixels.width / 2.0f, pixels.height / 2.0f});
@@ -154,9 +154,9 @@ std::vector<Point> Canvas::rounded(const Area& area, float radius) const {
                              {pixels.x + r, pixels.y + pixels.height - r}};
     std::vector<Point> outline;
     for (int corner = 0; corner < 4; ++corner) {
-        for (int step = 0; step <= kSteps; ++step) {
+        for (int step = 0; step <= steps; ++step) {
             const float angle = kQuarter * (static_cast<float>(corner) + 2.0f
-                                            + static_cast<float>(step) / kSteps);
+                                            + static_cast<float>(step) / static_cast<float>(steps));
             const Point point{centers[corner].x + r * std::cos(angle),
                               centers[corner].y + r * std::sin(angle)};
             // Two corners of a pill meet in one point.

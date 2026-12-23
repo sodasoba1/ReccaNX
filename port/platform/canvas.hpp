@@ -72,6 +72,9 @@ public:
     // The same with the 640x360 layout in the middle of the screen.
     void set_centered_layer(float x, float y, float opacity);
 
+    // Boxes and frames from now on: corners that are cut off instead of round.
+    void set_cut_corners(bool cut) { corner_steps_ = cut ? 1 : kRoundSteps; }
+
     // Any convex outline, with smooth edges.
     void polygon(const std::vector<Point>& points, const Paint& paint);
     void box(const Area& area, float radius, const Paint& paint);
@@ -101,6 +104,8 @@ private:
     float offset_y_ = 0.0f;
     float opacity_ = 1.0f;
     int overlay_face_ = 0;
+    static constexpr int kRoundSteps = 6; // for a quarter circle
+    int corner_steps_ = kRoundSteps;
     std::vector<Vertex> vertices_;
 
     // The points are in pixels, on the shape's edge.

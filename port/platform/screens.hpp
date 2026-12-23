@@ -38,7 +38,8 @@ public:
     void advance(const OptionsMenu& menu, const Settings& settings, float elapsed);
     bool visible() const { return shown_ > 0.0f; }
     void draw(Canvas& canvas, const Theme& theme, const OptionsMenu& menu,
-              const Settings& settings, const Jukebox& jukebox);
+              const Settings& settings, const Jukebox& jukebox,
+              const Area* marked = nullptr);
 
     const Area& picture_area() const { return picture_area_; } // screen pixels
     float picture_opacity() const { return picture_opacity_; }

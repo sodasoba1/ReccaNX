@@ -116,31 +116,38 @@ void draw_overlay_sample(Canvas& canvas, const Theme& theme, const Settings& set
     constexpr Area kPicture = MenuView::kPicture;
     constexpr Area kSample{kPicture.x, kPicture.y, kPicture.width, kPicture.width * 0.75f};
     constexpr float kGameWidth = kPicture.width * 0.6f; // as on a 16:9 screen
+    const float free = kSample.width - kGameWidth;
+    const Area game{kSample.x + (settings.picture_side == Side::kLeft ? 0.0f
+                                 : settings.picture_side == Side::kRight ? free : free / 2.0f),
+                    kSample.y, kGameWidth, kSample.height};
     canvas.box(kSample, 5.0f, mix(theme.panel, theme.main, 0.35f));
-    canvas.box({kSample.x + (kSample.width - kGameWidth) / 2.0f, kSample.y, kGameWidth,
-                kSample.height}, 0.0f, Color{8, 8, 12});
+    canvas.box(game, 0.0f, Color{8, 8, 12});
     canvas.frame(kSample, 5.0f, 1.2f, theme.edge);
     // Short names in the order of OverlayPart.
     constexpr const char* kNames[] = {"FPS", "MUSIC", "SCORE", "HIGH", "LIVES", "ENERGY",
-                                      "SPEED", "TIME", "PAD"};
+                                      "SPEED", "TIME", "PAD", "BOSS"};
     static_assert(sizeof(kNames) / sizeof(kNames[0]) == kOverlayParts, "one for each part");
     std::vector<Pill> pills;
     for (const OverlayItem& item : settings.overlay.items()) {
         Pill pill{item.place, "", kNames[static_cast<std::size_t>(item.part)], "", item.joined};
+        pill.pinned = item.pinned;
         pill.x = static_cast<float>(item.x) * kSample.width / Canvas::kLayoutWidth;
         pill.y = static_cast<float>(item.y) * kSample.height / Canvas::kLayoutHeight;
         pills.push_back(std::move(pill));
     }
-    const Area line{kSample.x + (kSample.width - kGameWidth) / 2.0f,
+    const Area line{game.x,
                     kSample.y + kSample.height * 208.0f / 240.0f, kGameWidth,
                     kSample.height * 32.0f / 240.0f};
     const bool covered = settings.status_line == StatusLine::kCovered;
     if (covered) {
         draw_status_panel(canvas, theme, line);
     }
-    for (const PlacedBox& box : place_pills(canvas, kSample, Font::kOverlayTiny, pills, 0, true,
-                                            covered ? &line : nullptr).boxes) {
-        draw_box(canvas, theme, settings.overlay_boxes, pills, box, box.area.width, 0.0f, {});
+    const Area* const status = covered ? &line : nullptr;
+    const Placement placement = settings.overlay_beside
+        ? place_beside(canvas, kSample, game, Font::kOverlayTiny, pills, 0, true, status)
+        : place_pills(canvas, kSample, Font::kOverlayTiny, pills, 0, true, status);
+    for (const PlacedBox& box : placement.boxes) {
+        draw_box(canvas, theme, settings.overlay_look, pills, box, box.area.width, 0.0f, {});
     }
 }
 
@@ -342,8 +349,12 @@ std::string jukebox_help(const Jukebox& jukebox) {
         return "LEFT AND RIGHT CHANGE IT";
     }
     const bool folder = jukebox.rows()[jukebox.cursor()].count > 0u;
-    return std::to_string(jukebox.cursor() + 1u) + " OF " + std::to_string(jukebox.rows().size())
-        + (folder ? "   RIGHT: PLAY ALL OF IT" : "   LEFT, RIGHT: OTHER TRACK");
+    const std::string place =
+        std::to_string(jukebox.cursor() + 1u) + " OF " + std::to_string(jukebox.rows().size());
+    if (jukebox.picking() != Jukebox::Picking::kNo) {
+        return place + "   RIGHT: LISTEN";
+    }
+    return place + (folder ? "   RIGHT: PLAY ALL" : "");
 }
 
 // The player at the top, then what the list shows, then the list.
@@ -354,7 +365,7 @@ void MenuView::draw_jukebox(Canvas& canvas, const Theme& theme, const Jukebox& j
     constexpr float kRow = 18.5f;
     constexpr float kOptionsTop = kPlayer.y + kPlayer.height + 6.0f;
     constexpr float kListTop = kOptionsTop + 2.0f * kRow + 6.0f;
-    constexpr std::size_t kListRows = 8;
+    constexpr std::size_t kListRows = kJukeboxRows;
     constexpr float kButton = 15.0f; // radius
     const float middle = kPlayer.y + kPlayer.height / 2.0f;
     const Jukebox::Track* const current = jukebox.current();
@@ -471,7 +482,11 @@ void MenuView::draw_jukebox(Canvas& canvas, const Theme& theme, const Jukebox& j
             canvas.polygon({{kRowLeft + 3.0f, row_middle - 4.0f}, {kRowLeft + 9.5f, row_middle},
                             {kRowLeft + 3.0f, row_middle + 4.0f}}, theme.second);
         }
-        if (entry.type != Type::kTrack) { // a folder, or an arrow out of it
+        const bool choice = entry.type == Type::kOriginal || entry.type == Type::kAnyFavorite
+            || entry.type == Type::kAnyFile;
+        if (choice) {
+            draw_star(canvas, kRowLeft + 6.0f, row_middle, 5.0f, theme.second);
+        } else if (entry.type != Type::kTrack) { // a folder, or an arrow out of it
             if (entry.type == Type::kUp) {
                 draw_chevron(canvas, kRowLeft + 6.0f, row_middle, -1.0f, theme.second);
             } else {
@@ -481,6 +496,8 @@ void MenuView::draw_jukebox(Canvas& canvas, const Theme& theme, const Jukebox& j
         }
         const Jukebox::Kind track_kind = jukebox.row_kind(entry);
         const std::string kind = entry.type == Type::kUp ? "BACK"
+            : entry.type == Type::kOriginal ? ""
+            : entry.type == Type::kAnyFavorite ? std::to_string(jukebox.favorites().size())
             : entry.type != Type::kTrack ? std::to_string(entry.count)
             : track_kind == Jukebox::Kind::kMp3 ? "MP3"
             : track_kind == Jukebox::Kind::kGame ? "RECCA" : "NSF";
@@ -504,26 +521,40 @@ void MenuView::draw_jukebox(Canvas& canvas, const Theme& theme, const Jukebox& j
 
 // A few lines in the middle of the screen, out of the way of the overlay.
 static void draw_arrange_help(Canvas& canvas, const Theme& theme, const OptionsMenu& menu,
-                              const Settings& settings) {
+                              const Settings& settings, const Area* marked) {
     const MenuItem item = static_cast<MenuItem>(static_cast<int>(MenuItem::kFps)
                                                 + static_cast<int>(menu.part()));
     const bool any = settings.overlay.item(menu.part()).place != Place::kOff;
     const std::string name = any ? menu.label(item) : "NOTHING IS ON YET";
     const std::string help = !any ? "CHOOSE A PRESET, OR A PLACE FOR A PART     B: BACK"
-        : menu.carrying() ? "DIRECTIONS: MOVE     A: PUT IT HERE     B: UNDO"
+        : menu.carrying() ? "DIRECTIONS: MOVE, HOLD: FASTER     A: PUT IT HERE     B: UNDO"
                                              : "DIRECTIONS: CHOOSE     A: PICK UP     B: DONE";
-    const std::string more = any ? "Y: SMALLER     X: LARGER     MINUS: JOIN, AGAIN TO CHANGE" : "";
+    const int grid = kGrids[settings.overlay_grid];
+    const std::string more = any ? "Y: SMALLER     X: LARGER     MINUS: JOIN, AGAIN TO CHANGE     ZL, ZR: GRID "
+            + (grid == 0 ? std::string("OFF") : std::to_string(grid)) : "";
     const float width =
         std::max(canvas.text_width(Font::kSmall, help), canvas.text_width(Font::kSmall, more))
         + 32.0f;
     const float left = (Canvas::kLayoutWidth - width) / 2.0f;
     canvas.set_centered_layer(0.0f, 0.0f, 1.0f);
-    const Area panel{left, 150.0f, width, any ? 62.0f : 48.0f};
+    const float height = any ? 62.0f : 48.0f;
+    // Not over the box that it is about.
+    float panel_top = 150.0f;
+    for (const float top : {150.0f, 230.0f, 60.0f}) {
+        constexpr float kFree = 10.0f;
+        const bool over = marked != nullptr && marked->y < top + height + kFree
+            && marked->y + marked->height > top - kFree;
+        if (!over) {
+            panel_top = top;
+            break;
+        }
+    }
+    const Area panel{left, panel_top, width, height};
     canvas.box(panel, 8.0f, with_opacity(theme.panel, 0.88f));
     canvas.frame(panel, 8.0f, 1.2f, theme.edge);
-    (void)canvas.text((Canvas::kLayoutWidth - canvas.text_width(Font::kBody, name)) / 2.0f, 164.0f,
+    (void)canvas.text((Canvas::kLayoutWidth - canvas.text_width(Font::kBody, name)) / 2.0f, panel_top + 14.0f,
                       Font::kBody, name, theme.second);
-    float y = 184.0f;
+    float y = panel_top + 34.0f;
     for (const std::string& line : {help, more}) {
         (void)canvas.text((Canvas::kLayoutWidth - canvas.text_width(Font::kSmall, line)) / 2.0f, y,
                           Font::kSmall, line, theme.text);
@@ -532,11 +563,11 @@ static void draw_arrange_help(Canvas& canvas, const Theme& theme, const OptionsM
 }
 
 void MenuView::draw(Canvas& canvas, const Theme& theme, const OptionsMenu& menu,
-                    const Settings& settings, const Jukebox& jukebox) {
+                    const Settings& settings, const Jukebox& jukebox, const Area* marked) {
     const float open = eased(shown_);
     const float rise = (1.0f - open) * 14.0f;
     if (menu.is_open() && menu.picture(settings).arrange) {
-        draw_arrange_help(canvas, theme, menu, settings);
+        draw_arrange_help(canvas, theme, menu, settings, marked);
         return;
     }
     canvas.set_layer(0.0f, 0.0f, open);
@@ -547,21 +578,24 @@ void MenuView::draw(Canvas& canvas, const Theme& theme, const OptionsMenu& menu,
     const MenuPicture wanted = menu.picture(settings);
     const float right = row_right(wanted);
     const bool is_jukebox = menu.page() == MenuPage::kJukebox;
+    float hint = right;
     if (wanted.live) {
         draw_sheet(canvas, theme, menu.title(), 0.93f, right);
     } else {
         draw_sheet(canvas, theme, menu.title(), 0.93f - 0.5f * clearness_);
-        float hint = draw_hint(canvas, theme, kInsideRight, "B",
-                               menu.choosing_music() && is_jukebox && jukebox.playing_file()
-                                   ? "TAKE IT" : "BACK");
-        hint = draw_hint(canvas, theme, hint, "A", "SELECT");
+        hint = draw_hint(canvas, theme, kInsideRight, "B", "BACK");
+        const bool picking = is_jukebox && jukebox.picking() != Jukebox::Picking::kNo;
+        hint = draw_hint(canvas, theme, hint, "A", picking ? "CHOOSE" : "SELECT");
         if (is_jukebox) {
+            hint = draw_hint(canvas, theme, hint, "ZL ZR", "PAGE");
             hint = draw_hint(canvas, theme, hint, "-", "FAVORITE");
-            (void)draw_hint(canvas, theme, hint, "Y X", "LETTER");
+            hint = draw_hint(canvas, theme, hint, "Y X", "LETTER");
         }
     }
     (void)canvas.text(kInsideLeft, kFooterMiddle, Font::kSmall,
-                      is_jukebox ? jukebox_help(jukebox) : menu.help(settings),
+                      canvas.fit(Font::kSmall, is_jukebox ? jukebox_help(jukebox)
+                                                          : std::string(menu.help(settings)),
+                                 hint - kInsideLeft, false),
                       theme.dim);
 
     const float arrived = eased(1.0f - arrival_);

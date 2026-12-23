@@ -25,7 +25,7 @@ DATA        :=
 INCLUDES    := ..
 APP_TITLE   := Recca NX
 APP_AUTHOR  := Recca NX kit
-APP_VERSION := 0.1.0
+APP_VERSION := 1.1.0
 
 #---------------------------------------------------------------------------------
 # options for code generation

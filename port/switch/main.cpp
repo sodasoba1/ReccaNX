@@ -4,7 +4,9 @@
 // assigns the helper threads to CPU cores, follows the screen and writes a
 // crash report to the log folder.
 #include "driver_report.hpp"
+#include "vibration.hpp"
 #include "platform/app.hpp"
+#include "platform/game_state.hpp"
 #include "platform/rom_data.hpp"
 
 #include <switch.h>
@@ -155,6 +157,13 @@ void __libnx_exception_handler(ThreadExceptionDump* ctx) {
         std::fprintf(file, "x%d=0x%llx\n", i,
                      static_cast<unsigned long long>(ctx->cpu_gprs[i].x));
     }
+    // Written last: if the game's memory is what broke, the lines above are safe.
+    std::fflush(file);
+    if (const recca::Machine* const machine = recca::platform::reported_machine()) {
+        static char state[600];
+        recca::platform::describe_game(*machine, state, sizeof(state));
+        std::fprintf(file, "game: %s\n", state);
+    }
     std::fclose(file);
 }
 
@@ -190,6 +199,7 @@ int main(int argc, char** argv) {
     options.window_size = screen_size;
     options.before_drawing = recca::switch_port::finish_last_picture;
     options.driver_report = recca::switch_port::driver_report;
+    options.vibrate = recca::switch_port::vibrate;
     options.swapped_pad_names = true;
     options.fullscreen = false; // SDL only changes the size of a normal window
     options.audio = true;

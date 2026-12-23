@@ -14,11 +14,8 @@ using u8 = std::uint8_t;
 constexpr std::size_t kRomPrgSize = 0x20000;
 constexpr std::size_t kRomChrSize = 0x20000;
 
-// SHA-256 of the supported Recca dump.  The port reads the user's own file,
-// verifies this hash and keeps only the PRG/CHR contents in memory; it never
-// writes ROM data back to disk or into the repository.
-constexpr const char* kReccaRomSha256 =
-    "b4197f6d0bb517d5144bfe799e1c03c9ff07048b72884a4487821f1711a59d25";
+// The port reads the user's own file, verifies the SHA-256 of its contents against
+// game_info() and keeps only the PRG and CHR in memory.
 
 struct RomImage {
     std::array<u8, kRomPrgSize> prg{};
@@ -41,7 +38,10 @@ const char* rom_error_text(RomLoadError error);
 RomLoadError extract_rom(const std::vector<u8>& bytes, RomImage& out,
                          std::string* detail = nullptr);
 
-// Verify the SHA-256 of the complete file, then extract PRG and CHR.
+// Whether these are the PRG and CHR of the game that this program was made for.
+bool is_supported(const RomImage& image, std::string* detail = nullptr);
+
+// Extract PRG and CHR and verify them.
 RomLoadError parse_rom(const std::vector<u8>& bytes, RomImage& out,
                        std::string* detail = nullptr);
 

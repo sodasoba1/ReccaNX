@@ -1,7 +1,6 @@
 #include "platform/rom_data.hpp"
 
 #include "platform/file_picker.hpp"
-#include "platform/sha256.hpp"
 #include "video/chr_sheet.hpp"
 
 #include <algorithm>
@@ -76,13 +75,14 @@ bool load_extracted_rom(const std::string& directory, RomImage& out,
         set_detail(detail, "prg.bin or chr.bin is missing or has the wrong size");
         return false;
     }
-    if (hex_digest(sha256(prg)) != kReccaPrgSha256
-        || hex_digest(sha256(chr)) != kReccaChrSha256) {
+    const auto image = std::make_unique<RomImage>();
+    std::copy(prg.begin(), prg.end(), image->prg.begin());
+    std::copy(chr.begin(), chr.end(), image->chr.begin());
+    if (!is_supported(*image)) {
         set_detail(detail, "prg.bin or chr.bin does not match the supported dump");
         return false;
     }
-    std::copy(prg.begin(), prg.end(), out.prg.begin());
-    std::copy(chr.begin(), chr.end(), out.chr.begin());
+    out = *image;
     return true;
 }
 

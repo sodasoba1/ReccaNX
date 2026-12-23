@@ -70,6 +70,14 @@ int track_index(std::uint8_t id) {
     return found == std::end(kTracks) ? -1 : static_cast<int>(found - std::begin(kTracks));
 }
 
+std::string choice_title(const MusicChoice& choice) {
+    return choice.file.empty() ? "ORIGINAL"
+        : choice.is_favorites() ? "ANY FAVORITE"
+        : choice.file == kWholeFolder ? "ANY FILE"
+        : choice.is_folder() ? "FOLDER " + choice.file.substr(0, choice.file.size() - 1u)
+        : music_title(choice.file);
+}
+
 std::unique_ptr<recca::MusicStream> open_music(const std::string& path, int song, bool loop,
                                                SongNumber& number) {
     number = {};
@@ -133,17 +141,25 @@ MusicPlayer::MusicPlayer()
 
 void MusicPlayer::set_files(MusicFiles files) {
     files_ = std::move(files);
+    pool_known_ = false;
+}
+
+void MusicPlayer::set_favorites(const std::set<std::string>& favorites) {
+    favorites_.assign(favorites.begin(), favorites.end());
+    pool_known_ = false;
 }
 
 void MusicPlayer::prepare_game_tracks(const PrgRom& prg, const ChrImage& chr) {
     if (game_tracks_ == nullptr) {
         game_tracks_ = std::make_unique<GameTrackPlayer>(prg, chr);
+        pool_known_ = false;
     }
 }
 
 void MusicPlayer::forget_game_tracks() {
     stop();
     game_tracks_.reset();
+    pool_known_ = false;
 }
 
 void MusicPlayer::stop() {
@@ -151,6 +167,8 @@ void MusicPlayer::stop() {
     stream_ = nullptr;
     close_file();
     name_.clear();
+    history_.clear();
+    wanted_ = false;
 }
 
 void MusicPlayer::close_file() {
@@ -168,18 +186,19 @@ void MusicPlayer::check_opening() {
     stream_ = file_->stream.get();
     if (stream_ != nullptr) {
         song_ = file_->number;
+        playing_.file.song = song_.song; // was "any" for a random one
         if (song_.songs > 1) {
             name_ += " #" + std::to_string(song_.song);
         }
         return;
     }
-    broken_ = playing_.file;
-    close_file();
-    name_ = track_ >= 0 ? game_track(track_).name : "";
-    constexpr int kMostTries = 4;
-    if (track_ >= 0 && choice_.file.empty() && tries_ < kMostTries) {
-        play_random(track_);
+    broken_ = playing_.file.file;
+    if (track_ >= 0) {
+        go_on();
+        return;
     }
+    close_file();
+    name_.clear();
 }
 
 void MusicPlayer::finish_opening() {
@@ -190,7 +209,8 @@ void MusicPlayer::finish_opening() {
 }
 
 void MusicPlayer::play_file(const MusicChoice& choice, bool loop) {
-    playing_ = choice;
+    close_file();
+    stream_ = nullptr;
     opening_ = true;
     file_ = std::make_shared<File>();
     song_ = {};
@@ -211,60 +231,192 @@ void MusicPlayer::play_game_track(int track) {
     }
 }
 
-// Every file and every looping track of the game has the same chance; in a file with
-// more songs, every song has.  The same file or track does not come twice in a row.
-void MusicPlayer::play_random(int track) {
-    const auto random_below = [this](std::size_t count) {
-        return std::uniform_int_distribution<std::size_t>(0u, count - 1u)(generator_);
+// While the game plays a track.
+void MusicPlayer::start(const Tune& tune) {
+    playing_ = tune;
+    seconds_ = silence_ = 0.0f;
+    sounded_ = false;
+    if (!tune.file.file.empty()) {
+        play_file(tune.file, game_track(track_).loops && !rules_.another);
+        return;
+    }
+    close_file();
+    stream_ = nullptr;
+    song_ = {};
+    name_ = game_track(track_).name;
+    if (tune.game_track >= 0 && tune.game_track != track_) {
+        play_game_track(tune.game_track);
+    }
+}
+
+MusicPlayer::List MusicPlayer::list_for_track() const {
+    return choice_.is_folder() ? List{RandomMusic::kFolder, choice_.file}
+        : choice_.is_favorites() ? List{RandomMusic::kFavorites}
+        : choice_.is_one_file() || !game_track(track_).loops ? List{}
+        : List{rules_.random, rules_.random == RandomMusic::kFolder ? rules_.folder : ""};
+}
+
+// Where another tune comes from when the track has only one, or only the original.
+MusicPlayer::List MusicPlayer::list_for_skip() const {
+    const List list = list_for_track();
+    return list.kind != RandomMusic::kOff ? list
+        : List{favorites_.empty() ? RandomMusic::kFiles : RandomMusic::kFavorites};
+}
+
+void MusicPlayer::fill_pool(const List& list) {
+    if (pool_known_ && list == list_) {
+        return;
+    }
+    list_ = list;
+    pool_known_ = true;
+    pool_.clear();
+    last_pick_ = static_cast<std::uint32_t>(-1);
+    const std::size_t files = files_ == nullptr ? 0u : files_->files.size();
+    if (list.kind == RandomMusic::kFavorites) {
+        for (std::size_t i = 0; i < favorites_.size(); ++i) {
+            pool_.push_back(static_cast<std::uint32_t>(i));
+        }
+        return;
+    }
+    const std::string folder = list.folder == kWholeFolder ? std::string() : list.folder;
+    for (std::size_t i = 0; list.kind != RandomMusic::kGameTracks && i < files; ++i) {
+        if (files_->files[i].compare(0, folder.size(), folder) == 0) {
+            pool_.push_back(static_cast<std::uint32_t>(i));
+        }
+    }
+    const bool game = list.kind == RandomMusic::kGameTracks || list.kind == RandomMusic::kBoth;
+    for (int index = 0; game && game_tracks_ != nullptr && index < kTrackCount; ++index) {
+        if (game_track(index).loops) {
+            pool_.push_back(static_cast<std::uint32_t>(files) + static_cast<std::uint32_t>(index));
+        }
+    }
+}
+
+// Everything in the list has the same chance; in a file with more songs, every song has.
+// The same one does not come twice in a row.  False if the list is empty.
+bool MusicPlayer::start_random(const List& list) {
+    fill_pool(list);
+    wanted_ = pool_.empty();
+    if (wanted_) {
+        return false;
+    }
+    std::size_t pick =
+        std::uniform_int_distribution<std::size_t>(0u, pool_.size() - 1u)(generator_);
+    if (pool_[pick] == last_pick_) {
+        pick = (pick + 1u) % pool_.size();
+    }
+    const std::uint32_t id = last_pick_ = pool_[pick];
+    const std::size_t files = files_ == nullptr ? 0u : files_->files.size();
+    constexpr int kSongs = 5040; // the most an NSF file has is 255
+    const int song = -1 - std::uniform_int_distribution<int>(0, kSongs - 1)(generator_);
+    if (list.kind == RandomMusic::kFavorites) {
+        start({{favorites_[id], song}, -1});
+    } else if (id < files) {
+        start({{files_->files[id], song}, -1});
+    } else {
+        start({{}, static_cast<int>(id - files)});
+    }
+    return true;
+}
+
+// The file after this one (or before it, -1) in its folder, around the ends.
+MusicPlayer::Tune MusicPlayer::neighbor(const std::string& file, int direction) const {
+    const std::size_t name = file.rfind('/') + 1u; // 0 without a folder
+    const auto same_folder = [&](const std::string& other) {
+        return other.compare(0, name, file, 0, name) == 0 && other.find('/', name) == std::string::npos;
     };
-    std::vector<int> tracks;
-    if (random_ != RandomMusic::kFiles && game_tracks_ != nullptr) {
-        for (int index = 0; index < kTrackCount; ++index) {
-            if (game_track(index).loops) {
-                tracks.push_back(index);
+    const int count = files_ == nullptr ? 0 : static_cast<int>(files_->files.size());
+    const int at = count == 0 ? -1 : files_->find(file);
+    for (const bool anywhere : {false, true}) { // alone in its folder: on to the next one
+        for (int step = 1; at >= 0 && step < count; ++step) {
+            const int next = (at + direction * step % count + count) % count;
+            const std::string& other = files_->files[static_cast<std::size_t>(next)];
+            if (anywhere || same_folder(other)) {
+                return {{other, 0}, -1};
             }
         }
     }
-    const std::size_t files = random_ == RandomMusic::kGameTracks || files_ == nullptr ? 0u : files_->files.size();
-    const std::size_t count = files + tracks.size();
-    if (count == 0u) {
-        return;
+    return {{file, 0}, -1};
+}
+
+bool MusicPlayer::skip(int direction) {
+    if (track_ < 0) {
+        return false;
     }
-    std::size_t pick = random_below(count);
-    if (pick == last_pick_) {
-        pick = (pick + 1u) % count;
-    }
-    last_pick_ = pick;
-    if (pick >= files) {
-        if (tracks[pick - files] != track) {
-            play_game_track(tracks[pick - files]);
+    constexpr float kRestartSeconds = 3.0f; // after this, back starts the same one again
+    const Tune left = playing_;
+    failures_ = 0;
+    if (direction < 0) {
+        if (seconds_ > kRestartSeconds || history_.empty()) {
+            start(left);
+            return true;
         }
+        const Tune last = history_.back();
+        history_.pop_back();
+        start(last);
+        return true;
+    }
+    if (!opening_ && !left.file.file.empty() && song_.song < song_.songs) {
+        start({{left.file.file, song_.song + 1}, -1});
+    } else if (choice_.is_one_file() && !left.file.file.empty()) {
+        start(neighbor(left.file.file, 1));
+    } else if (!start_random(list_for_skip())) {
+        return false;
+    }
+    constexpr std::size_t kLongest = 100u;
+    if (history_.size() == kLongest) {
+        history_.erase(history_.begin());
+    }
+    history_.push_back(left);
+    return true;
+}
+
+// The tune is over, or could not be played: what the rules say, and the original after
+// too many without a sound.
+void MusicPlayer::go_on() {
+    constexpr int kMostFailures = 4;
+    failures_ = sounded_ ? 0 : failures_ + 1;
+    const List list = list_for_track();
+    if (failures_ >= kMostFailures || (!sounded_ && list.kind == RandomMusic::kOff)) {
+        start({});
         return;
     }
-    ++tries_; // check_opening() tries again if the file turns out to be broken
-    constexpr std::size_t kSongs = 5040u; // the most an NSF file has is 255
-    play_file(MusicChoice{files_->files[pick], -1 - static_cast<int>(random_below(kSongs))},
-              true);
+    if (sounded_ && !rules_.another) {
+        start(playing_);
+        return;
+    }
+    const int failures = failures_;
+    if (list.kind != RandomMusic::kOff) {
+        if (!start_random(list)) {
+            start({});
+        }
+    } else {
+        (void)skip(1);
+    }
+    failures_ = failures;
 }
 
 bool MusicPlayer::follow(int track, std::uint32_t starts, const MusicChoice& choice,
-                         RandomMusic random) {
-    if (track == track_ && starts == starts_ && choice == choice_ && random == random_) {
+                         const MusicRules& rules) {
+    if (track == track_ && starts == starts_ && choice == choice_ && rules == rules_) {
         check_opening();
+        if (wanted_ && !pool_known_) { // the files are known now
+            (void)start_random(list_for_track());
+        }
         return opening_ || stream_ != nullptr;
     }
     stop();
-    tries_ = 0;
+    failures_ = 0;
     track_ = track;
     starts_ = starts;
     choice_ = choice;
-    random_ = random;
+    rules_ = rules;
     if (track >= 0) {
-        name_ = game_track(track).name;
-        if (!choice.file.empty()) {
-            play_file(choice, game_track(track).loops);
-        } else if (random != RandomMusic::kOff && game_track(track).loops) {
-            play_random(track);
+        const List list = list_for_track();
+        if (choice.is_one_file()) {
+            start({choice, -1});
+        } else if (list.kind == RandomMusic::kOff || !start_random(list)) {
+            start({});
         }
     }
     return opening_ || stream_ != nullptr;
@@ -272,20 +424,64 @@ bool MusicPlayer::follow(int track, std::uint32_t starts, const MusicChoice& cho
 
 void MusicPlayer::play(const MusicChoice& choice) {
     stop();
+    playing_ = {choice, -1};
     play_file(choice, false);
+}
+
+// Chip tunes have no end, so with another one after them they get a length.
+constexpr float kChipTuneSeconds = 150.0f;
+constexpr float kFadeSeconds = 5.0f;
+
+bool MusicPlayer::may_end() const {
+    return track_ >= 0 && game_track(track_).loops;
+}
+
+// The jump from one sound to another becomes a short fade.
+void MusicPlayer::smooth_change(std::vector<float>& samples) {
+    constexpr float kFall = 0.995f; // for each sample; gone after a hundredth of a second
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+        samples[i] += tail_[i % 2u];
+        tail_[i % 2u] *= kFall;
+    }
+    if (samples.size() >= 2u) {
+        last_ = {samples[samples.size() - 2u], samples[samples.size() - 1u]};
+    }
 }
 
 bool MusicPlayer::render(std::vector<float>& samples, std::size_t frames) {
     samples.assign(frames * 2u, 0.0f);
     check_opening();
-    if (opening_) {
-        return true;
+    const recca::MusicStream* const before = rendered_;
+    rendered_ = opening_ ? nullptr : stream_;
+    if (rendered_ != before) {
+        tail_ = last_;
     }
-    if (stream_ == nullptr) {
-        return false;
+    bool playing = opening_;
+    if (rendered_ != nullptr) {
+        stream_->set_channel_options(channel_options_);
+        playing = stream_->render(samples.data(), frames);
+        const float length = static_cast<float>(frames) / static_cast<float>(recca::Apu::kSampleRate);
+        const auto range = std::minmax_element(samples.begin(), samples.end());
+        const bool silent = samples.empty() || *range.second - *range.first < 0.002f;
+        const bool chip = playing_.file.file.empty() || !is_mp3(playing_.file.file);
+        seconds_ += length;
+        silence_ = silent ? silence_ + length : 0.0f;
+        sounded_ = sounded_ || !silent;
+        const bool limited = may_end() && rules_.another && chip;
+        const float gain = !limited ? 1.0f
+            : std::clamp((kChipTuneSeconds + kFadeSeconds - seconds_) / kFadeSeconds, 0.0f, 1.0f);
+        for (float& sample : samples) {
+            sample *= gain;
+        }
+        // This much silence means that a chip tune is over; it may start with some, too.
+        const float quiet = sounded_ ? 3.0f : 10.0f;
+        if (may_end() && (!playing || gain <= 0.0f || (chip && silence_ >= quiet))) {
+            go_on();
+            playing = true;
+        }
     }
-    stream_->set_channel_options(channel_options_);
-    return stream_->render(samples.data(), frames);
+    smooth_change(samples);
+    return playing;
 }
 
 } // namespace recca::platform

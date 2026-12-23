@@ -9,6 +9,8 @@ constexpr int kStickDeadzone = 12000;
 constexpr int kTriggerPoint = 16000;
 constexpr Uint32 kRepeatDelayMs = 350;
 constexpr Uint32 kRepeatPeriodMs = 90;
+constexpr Uint32 kFastPeriodMs = 30; // after kSlowRepeats
+constexpr int kSlowRepeats = 12;
 constexpr u8 kDirections = button_bit(Button::kUp) | button_bit(Button::kDown)
     | button_bit(Button::kLeft) | button_bit(Button::kRight);
 
@@ -198,6 +200,10 @@ UiKey Controls::key_event(const SDL_KeyboardEvent& event) {
         return UiKey::kLarger;
     case SDLK_c:
         return UiKey::kJoin;
+    case SDLK_PAGEUP:
+        return menu_open_ ? UiKey::kPageUp : UiKey::kPreviousMusic;
+    case SDLK_PAGEDOWN:
+        return menu_open_ ? UiKey::kPageDown : UiKey::kNextMusic;
     case SDLK_q:
         return (event.keysym.mod & KMOD_CTRL) != 0 ? UiKey::kQuit : UiKey::kNone;
     default:
@@ -251,8 +257,16 @@ UiKey Controls::button_event(PadButton button, bool down) {
         case PadButton::kY: return UiKey::kSmaller;
         case PadButton::kX: return UiKey::kLarger;
         case PadButton::kMinus: return UiKey::kJoin;
+        case PadButton::kZL: return UiKey::kPageUp;
+        case PadButton::kZR: return UiKey::kPageDown;
         default: break;
         }
+    }
+    if (!menu_open_ && map_[static_cast<unsigned>(button)] == PadAction::kPreviousMusic) {
+        return UiKey::kPreviousMusic;
+    }
+    if (!menu_open_ && map_[static_cast<unsigned>(button)] == PadAction::kNextMusic) {
+        return UiKey::kNextMusic;
     }
     // Two of them together, like L and R, count once.
     return opens_menu(static_cast<unsigned>(button)) && !menu_held ? UiKey::kMenu : UiKey::kNone;
@@ -309,18 +323,60 @@ void Controls::ignore_held() {
     blocked_ = 0xFFu; // game_buttons() narrows this to what is still held
 }
 
+// ZL or ZR, unless they open the menu.
+UiKey Controls::held_page() const {
+    for (const PadButton button : {PadButton::kZL, PadButton::kZR}) {
+        if ((pad_buttons_ & pad_bit(button)) != 0u
+            && map_[static_cast<unsigned>(button)] != PadAction::kMenu) {
+            return button == PadButton::kZL ? UiKey::kPageUp : UiKey::kPageDown;
+        }
+    }
+    return UiKey::kNone;
+}
+
 UiKey Controls::repeat(Uint32 now_ms) {
     const u8 direction = static_cast<u8>(held(true) & kDirections);
-    if (direction != repeat_direction_) {
+    const UiKey page = menu_open_ ? held_page() : UiKey::kNone;
+    if (direction != repeat_direction_ || page != repeat_page_) {
         repeat_direction_ = direction;
+        repeat_page_ = page;
+        repeats_ = 0;
         repeat_at_ = now_ms + kRepeatDelayMs;
         return UiKey::kNone;
     }
-    if (direction == 0u || static_cast<Sint32>(now_ms - repeat_at_) < 0) {
+    if ((direction == 0u && page == UiKey::kNone) || static_cast<Sint32>(now_ms - repeat_at_) < 0) {
         return UiKey::kNone;
     }
-    repeat_at_ = now_ms + kRepeatPeriodMs;
-    return ui_key_for_direction(direction);
+    ++repeats_;
+    repeat_at_ = now_ms + (repeats_ > kSlowRepeats && page == UiKey::kNone ? kFastPeriodMs
+                                                                       : kRepeatPeriodMs);
+    return direction != 0u ? ui_key_for_direction(direction) : page;
+}
+
+void Controls::direction(float& x, float& y) const {
+    const unsigned mask = held(true);
+    const auto axis = [mask](Button less, Button more) {
+        return static_cast<float>((mask & button_bit(more)) != 0u)
+            - static_cast<float>((mask & button_bit(less)) != 0u);
+    };
+    x = axis(Button::kLeft, Button::kRight);
+    y = axis(Button::kUp, Button::kDown);
+    if ((held(false) & kDirections) == 0u) {
+        constexpr float kFull = 32767.0f;
+        const float far = std::hypot(static_cast<float>(stick_x_), static_cast<float>(stick_y_));
+        const float strength = std::min(far / kFull, 1.0f);
+        x *= strength;
+        y *= strength;
+    }
+}
+
+void Controls::rumble(float heavy, float light) {
+    constexpr float kFull = 65535.0f;
+    constexpr Uint32 kLongest = 2000u; // in case the call that ends it never comes
+    for (SDL_GameController* pad : pads_) {
+        (void)SDL_GameControllerRumble(pad, static_cast<Uint16>(heavy * kFull),
+                                       static_cast<Uint16>(light * kFull), kLongest);
+    }
 }
 
 } // namespace recca::platform

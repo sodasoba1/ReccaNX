@@ -8,31 +8,75 @@ and builds `recca.nro` for you.
 
 ![The game running on a Switch, with the overlay](docs/pictures/gameplay-1.jpg)
 
-All pictures of the game on this page were taken on a Switch.
-
+- [New in 1.1](#new-in-11)
 - [Make your copy](#make-your-copy)
 - [What it can do](#what-it-can-do)
 - [Pictures](#pictures)
-- [How the kit works](#how-the-kit-works)
+- [How the build works](#how-the-build-works)
 - [How the game runs](#how-the-game-runs)
 - [Build the kit yourself](#build-the-kit-yourself)
 - [License](#license)
 
+## New in 1.1
+
+- **Practice:** start at any of 104 parts of the stages or at any of the 12 bosses, with the
+  weapon, level and options you choose. Version 1.0 had 11 bosses.
+- **See more:** hit boxes, and a boss's name and remaining hit points in the overlay.
+- **Your music:** choose files, folders or favorites in a list you can browse, change the
+  music with ZL and ZR while you play, and decide what happens when a tune ends.
+- **Your overlay:** more fonts, colors, shapes and frames, boxes that glide to where you want
+  them and stay there, and a place beside the game instead of on top of it.
+- **Rumble**, and the game at the left, middle or right of the screen in any size.
+- **Kits for Linux and macOS** beside the one for Windows.
+- **[A complete disassembly of the game](https://github.com/sodasoba1/Summer-Carnival-92-Recca-Disassembly)** now tells the kit where the code is. It found the
+  missing boss, and it gives logs the real names of routines, stages and enemies.
+
+[CHANGELOG.md](CHANGELOG.md) has the whole list, with the fixes.
+
 ## Make your copy
 
-You need:
+You need a Switch that runs homebrew, and your own clean dump of the Japanese Famicom game as
+a `.nes` file of 262,160 bytes. Nothing has to be installed on the computer: each kit has its
+own compiler and works offline.
 
-- a Switch that runs homebrew,
-- a PC with Windows 10 or 11, 64 bit,
-- your own clean dump of the Japanese Famicom game as a `.nes` file of 262,160 bytes.
+**1. Download the kit for your computer** from the [releases page](../../releases) and unpack
+all of it.
 
-Nothing has to be installed. The download has its own compiler.
+| Your computer | Kit |
+|---|---|
+| Windows 10 or 11, 64 bit | `ReccaNX-kit-windows-x64.zip` |
+| Linux, Intel or AMD | `ReccaNX-kit-linux-x64.tar.gz` |
+| Linux, ARM 64 bit | `ReccaNX-kit-linux-arm64.tar.gz` |
+| Mac with an Apple chip, macOS 13 or later | `ReccaNX-kit-macos-arm64.tar.gz` |
+| Mac with an Intel chip, macOS 13 or later | `ReccaNX-kit-macos-x64.tar.gz` |
 
-1. Download `ReccaNX-kit.zip` from the [releases page](../../releases) and unpack all of it.
-   If there is no release yet, you can [build the kit yourself](#build-the-kit-yourself).
-2. Drag your `.nes` file onto `Make ReccaNX.exe` and wait for "Done", about a minute.
-3. Copy the folder `switch` from `Copy to SD card` to the top of your SD card.
-4. Start **Recca NX** from the Homebrew Menu.
+**2. Run it.** It takes about a minute and ends with "Done".
+
+*Windows:* drag your `.nes` file onto `Make ReccaNX.exe`. If Windows says that it does not know
+the program, choose "More info" and "Run anyway": the kit is not signed.
+
+*Linux:* put your `.nes` file into the folder of the kit, open a terminal there and enter
+
+```sh
+./"Make ReccaNX"
+```
+
+*macOS:* put your `.nes` file into the folder of the kit and open Terminal there. macOS blocks
+downloaded programs that are not signed, and here that is the kit and its compiler. If you
+trust it, the first line allows this one folder:
+
+```sh
+xattr -dr com.apple.quarantine .
+./"Make ReccaNX"
+```
+
+The macOS kits are new and not tested on a Mac yet. Please report how it goes.
+
+**3. Copy the folder `switch`** from `Copy to SD card` to the top of your SD card.
+
+**4. Start Recca NX** from the Homebrew Menu. L or R opens the menu.
+
+To update from 1.0, do the same and copy over the old folder. Settings, scores and music stay.
 
 ![The kit at work](docs/pictures/kit.png)
 
@@ -63,17 +107,105 @@ The kit checks your ROM first. The contents after the 16-byte header must have t
 
 - No slowdown in busy scenes, or the original speed if you prefer it
 - No sprite flicker, filters, TATE mode, palettes, your own background pictures
-- Stage select, boss practice with all 11 bosses, infinite lives, unused enemies
+- Stage select, practice of any part of a stage and all 12 bosses with the
+  weapons you choose, hit boxes, infinite lives, unused enemies
 - High scores that stay, and a save state
-- An overlay with score, lives, energy and more that you can arrange
-- Your own NSF and MP3 music in the game, and a jukebox
+- An overlay with score, lives, energy, the boss's hit points and more, on the game or beside it
+- Your own NSF and MP3 music in the game, from files, folders or favorites, and a jukebox
+- Rumble
 - 720p in handheld mode and 1080p in the dock
 
 [docs/PLAYER.md](docs/PLAYER.md) explains all of it.
 
 ## Pictures
 
-### The game
+The pictures of the new features are from the PC build of the same program, the others from a
+Switch.
+
+### Practice
+
+<table>
+<tr>
+<td width="50%"><img src="docs/pictures/practice-part.jpg" alt="Stage select"><br>Any part of a stage, with a picture of it</td>
+<td width="50%"><img src="docs/pictures/practice-boss.jpg" alt="Boss practice"><br>Any boss, with the weapons you want</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/pictures/hit-boxes.jpg" alt="Hit boxes"><br>Hit boxes: you in green, enemies in red, bullets in yellow, your shots in blue</td>
+<td width="50%"><img src="docs/pictures/boss-health.jpg" alt="The hit points of a boss"><br>How much of the boss is left. This is the one that 1.0 did not have</td>
+</tr>
+</table>
+
+### Music
+
+<table>
+<tr>
+<td width="50%"><img src="docs/pictures/change-music.jpg" alt="Change music"><br>Music for each track of the game, and for all others</td>
+<td width="50%"><img src="docs/pictures/choose-music.jpg" alt="Choose music"><br>A file, a whole folder or any favorite</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/pictures/next-music.jpg" alt="The name of the next tune"><br>ZL and ZR change the music while you play</td>
+<td width="50%"><img src="docs/pictures/jukebox.jpg" alt="The jukebox"><br>The jukebox, with ZL and ZR for whole pages</td>
+</tr>
+</table>
+
+### Overlay and picture
+
+<table>
+<tr>
+<td width="50%"><img src="docs/pictures/overlay-beside.jpg" alt="The overlay beside the game"><br>The game at the left, the overlay beside it</td>
+<td width="50%"><img src="docs/pictures/menu-overlay-text.jpg" alt="Fonts, colors and shapes"><br>Fonts, colors, shapes and frames</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/pictures/overlay-move.jpg" alt="Moving a part of the overlay"><br>Moving a box along a grid</td>
+<td width="50%"><img src="docs/pictures/menu-overlay.jpg" alt="The parts of the overlay"><br>The parts and their places</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/pictures/menu-filters.jpg" alt="Filters"><br>Filters</td>
+<td width="50%"><img src="docs/pictures/menu-palettes.jpg" alt="Palettes"><br>Palettes, with a sample of each stage</td>
+</tr>
+</table>
+
+### Stages
+
+<table>
+<tr>
+<td width="50%"><img src="docs/pictures/stage-green.jpg" alt="Stage 3"><br>Stage 3, with the score, best score and time in one box</td>
+<td width="50%"><img src="docs/pictures/stage-purple.jpg" alt="Stage 2"><br>Stage 2, with the overlay in place of the status line</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/pictures/stage-space.jpg" alt="Area 1"><br>Area 1 of the second quest, with the status line cut off</td>
+<td width="50%"><img src="docs/pictures/stage-ring.jpg" alt="Area 4"><br>Area 4, with the overlay in the corners</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/pictures/stage-violet.jpg" alt="Area 5"><br>Area 5, with lasers from every side</td>
+<td width="50%"><img src="docs/pictures/stage-last.jpg" alt="Area 7"><br>Area 7, with the overlay beside the game</td>
+</tr>
+</table>
+
+### Bosses
+
+BOSS PRACTICE starts at any of them. The overlay shows the name and the hit points.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/pictures/boss-arms.jpg" alt="Arms"><br>Arms</td>
+<td width="50%"><img src="docs/pictures/boss-laser-whip.jpg" alt="Laser Whip"><br>Laser Whip</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/pictures/boss-turrets.jpg" alt="Turrets"><br>Turrets</td>
+<td width="50%"><img src="docs/pictures/boss-warper.jpg" alt="Warper"><br>Warper</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/pictures/boss-beams.jpg" alt="Beams"><br>Beams</td>
+<td width="50%"><img src="docs/pictures/boss-tentacles.jpg" alt="Tentacles"><br>Tentacles</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/pictures/boss-cannon.jpg" alt="Cannon"><br>Cannon</td>
+<td width="50%"><img src="docs/pictures/boss-hatch.jpg" alt="Hatch"><br>Hatch</td>
+</tr>
+</table>
+
+### On the Switch
 
 <table>
 <tr>
@@ -90,20 +222,16 @@ The kit checks your ROM first. The contents after the 16-byte header must have t
 </tr>
 </table>
 
-### The menu
+### More of the menu
 
 <table>
 <tr>
-<td width="50%"><img src="docs/pictures/menu-filters.jpg" alt="Filters"><br>Filters</td>
-<td width="50%"><img src="docs/pictures/menu-palettes.jpg" alt="Palettes, with a sample of each stage"><br>Palettes, with a sample of each stage</td>
+<td width="50%"><img src="docs/pictures/menu-video.jpg" alt="Video"><br>Video</td>
+<td width="50%"><img src="docs/pictures/menu-options.jpg" alt="Options"><br>Options</td>
 </tr>
 <tr>
-<td width="50%"><img src="docs/pictures/menu-overlay-text.jpg" alt="The letters of the overlay"><br>The letters of the overlay</td>
-<td width="50%"><img src="docs/pictures/menu-overlay-music.jpg" alt="The place and size of each part"><br>The place and size of each part</td>
-</tr>
-<tr>
-<td width="50%"><img src="docs/pictures/overlay-move.jpg" alt="Moving a part of the overlay"><br>Moving a part of the overlay</td>
-<td width="50%"><img src="docs/pictures/overlay-move-music.jpg" alt="The same during the game"><br>The same during the game</td>
+<td width="50%"><img src="docs/pictures/menu-controls.jpg" alt="Controls"><br>Controls</td>
+<td width="50%"><img src="docs/pictures/menu-overlay-music.jpg" alt="The place and size of one part"><br>The place and size of one part of the overlay</td>
 </tr>
 </table>
 
@@ -118,23 +246,45 @@ The kit checks your ROM first. The contents after the 16-byte header must have t
 
 <img src="docs/pictures/menu-unused-enemies.jpg" width="50%" alt="Two enemies that no stage uses"><br>Two enemies that no stage uses
 
-## How the kit works
+## How the build works
 
 ```text
-your ROM ──> C++ code ──> ARM code ──┐
-                                     ├──> recca.nro
-this repository, already compiled ───┘
+the disassembly ──> addresses.txt ──┐
+                                    ▼
+your ROM ─────────────────────> C++ code ──> ARM code ──┐
+                                                        ├──> recca.nro
+this repository, already compiled for the Switch ───────┘
 ```
 
-1. `kit/generator.cpp` reads the 6502 program in your ROM and writes C++ that does the same,
-   instruction by instruction. It needs `kit/addresses.txt`, a list of the addresses where
-   code begins and ends and where jumps lead. The list holds addresses only.
-2. The bundled compiler, [Zig](https://ziglang.org) with Clang inside, turns that into code
-   for the Switch.
-3. `kit/main.cpp` puts the code into a reserved area of `recca_base.nro`. That is the rest of
-   the program, compiled from `port/`: hardware model, menu, sound and picture.
+1. **Check.** The kit compares your ROM with the one that its list of addresses is for.
+2. **Translate.** `kit/generator.cpp` reads the 6502 program in your ROM and writes C++ that
+   does the same, instruction by instruction: 13,905 of them. `kit/addresses.txt` tells it
+   where code begins and ends and where jumps lead.
+3. **Compile.** The bundled compiler, [Zig](https://ziglang.org) with Clang inside, turns the
+   C++ into code for the Switch.
+4. **Put together.** `kit/main.cpp` puts that code into a reserved area of `recca_base.nro`.
+   That is the rest of the program, compiled from `port/`: hardware model, menu, sound and
+   picture. It also writes the folder for the SD card.
 
-It works offline, and the same ROM always gives the same `recca.nro`.
+The same ROM gives the same `recca.nro`, byte for byte, with the Linux kits for Intel and ARM.
+
+### The disassembly behind it
+
+For version 1.1 the whole game was disassembled into readable source code with names for its
+routines, enemies, bosses, music and memory. Built again with your ROM, that source gives the
+original byte for byte. It has a repository of its own:
+**[Summer-Carnival-92-Recca-Disassembly](https://github.com/sodasoba1/Summer-Carnival-92-Recca-Disassembly)**.
+You do not need it for the kit. What the port uses are facts from it:
+
+| File | What comes from the disassembly |
+|---|---|
+| `kit/addresses.txt` | where the code is, where each indirect jump can lead, where the bosses and the parts of the stages start |
+| `port/runtime/game_addresses.hpp` | what is where in the game's memory, for the overlay, practice and hit boxes |
+| `port/runtime/game_names.cpp` | names of routines, stages and enemies, for menus, `recca.log` and crash reports |
+
+None of them has code, graphics or music of the game. [A tool of the disassembly](https://github.com/sodasoba1/Summer-Carnival-92-Recca-Disassembly/blob/main/docs/MODDING.md) writes all
+three, so a game that was changed there gets its own list of addresses. The kit takes it if it
+is next to the ROM and has the same name: `my-recca.nes` and `my-recca.addresses.txt`.
 
 ## How the game runs
 
@@ -215,6 +365,17 @@ zig c++ -target x86_64-windows-gnu -std=c++17 -O2 -s -municode -Iport -Ikit \
 python3 tools/package_kit.py --out dist/ReccaNX-kit --program "Make ReccaNX.exe" \
     --zig path/to/zig-x86_64-windows-0.15.2
 ```
+
+For another system take its Zig release, and leave out `-municode` and `.exe`:
+
+| Kit | `-target` | Zig release |
+|---|---|---|
+| Linux, Intel/AMD | `x86_64-linux-musl` | `zig-x86_64-linux-0.15.2` |
+| Linux, ARM | `aarch64-linux-musl` | `zig-aarch64-linux-0.15.2` |
+| macOS, Apple chip | `aarch64-macos` | `zig-aarch64-macos-0.15.2` |
+| macOS, Intel | `x86_64-macos` | `zig-x86_64-macos-0.15.2` |
+
+Pack these as `.tar.gz`, because a ZIP made on Windows loses the permission to run them.
 
 To work on the port on a PC, let the kit write the C++ files and build with CMake:
 

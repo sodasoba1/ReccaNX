@@ -1,10 +1,12 @@
 #ifndef RECCA_PLATFORM_BOOT_HPP
 #define RECCA_PLATFORM_BOOT_HPP
 
+#include "runtime/game_info.hpp"
 #include "runtime/machine.hpp"
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <string>
 
 namespace recca::platform {
@@ -27,7 +29,10 @@ enum class StartMode {
 };
 
 constexpr int kStageCount = 12; // stage 12 is the ending
-constexpr int kBossCount = 11;
+constexpr int kBossCount = static_cast<int>(kFightCount);
+constexpr int kWeaponCount = 5;
+constexpr int kWeaponLevels = 3;
+constexpr int kOptionCount = 5;
 
 // The score Time Attack wants at 2:00 is one digit and a number of zeros.  Steps
 // run 100, 200 ... 900, 1000 ... 9000000.
@@ -38,6 +43,11 @@ struct BootOptions {
     StartMode mode = StartMode::kNormal;
     int stage = 1; // 1..kStageCount, kNormal only
     int boss = 1;  // 1..kBossCount, kBossPractice only
+    int part = 0;  // kNormal: 0 = the start of the stage, 1..part_count(stage)
+    // What the ship has at the start of kNormal and kBossPractice; 0 = as in the game
+    int weapon = 0;       // 0..kWeaponCount
+    int weapon_level = 1; // 1..kWeaponLevels
+    int option = 0;       // 0..kOptionCount
     int time_limit = kDefaultTimeLimit; // step, 0..kTimeLimitSteps - 1
     // For make_preview(): show an unused enemy, 1 = number $00, 2 = number $3E.
     int unused_enemy = 0;
@@ -49,6 +59,16 @@ const char* boss_name(int boss);
 // Where in the game the boss is.
 const char* boss_place(int boss);
 int time_limit_score(int step);
+const char* weapon_name(int weapon);
+const char* option_name(int option);
+int part_count(int stage);
+// The part that options start with, nullptr for the start of the stage.
+const StagePart* stage_part(const BootOptions& options);
+
+// Give the ship the weapons of options.  boot_game() does it for a boss or a part; at the
+// start of a stage call it once ship_is_ready().
+bool ship_is_ready(const Machine& machine);
+void take_loadout(Machine& machine, const BootOptions& options);
 
 using PrgRom = decltype(Machine::prg);
 using ChrImage = decltype(Machine::chr);
@@ -83,12 +103,16 @@ bool save_high_scores(const std::string& path, const HighScores& scores);
 // that options ask for.  The PRG and CHR must be loaded.  scores replaces the
 // built-in score table unless it is null; kIntro ignores it, because the table
 // does not exist yet when that mode returns.
-void boot_game(Machine& machine, const BootOptions& options, const HighScores* scores);
+// A part in the middle of a stage takes a few seconds.  progress runs after each frame of it
+// and returns false to give up.
+using BootProgress = std::function<bool()>;
+void boot_game(Machine& machine, const BootOptions& options, const HighScores* scores,
+               const BootProgress& progress = {});
 
 // Play a game mode for a moment on a machine of its own and return one picture
 // of it.  original must be the unedited PRG.
-VideoFrame make_preview(const PrgRom& original, const ChrImage& chr,
-                               const BootOptions& options);
+VideoFrame make_preview(const PrgRom& original, const ChrImage& chr, const BootOptions& options,
+                        const BootProgress& progress = {});
 
 } // namespace recca::platform
 

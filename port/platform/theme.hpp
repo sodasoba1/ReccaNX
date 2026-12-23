@@ -18,6 +18,19 @@ constexpr NamedColor kUiColors[] = {
 };
 constexpr int kUiColorCount = static_cast<int>(sizeof(kUiColors) / sizeof(kUiColors[0]));
 
+// For the overlay, which can have colors that would not suit the menu.
+constexpr NamedColor kOverlayColors[] = {
+    {"RED", {224, 78, 59}},      {"YELLOW", {243, 220, 21}}, {"ORANGE", {242, 135, 40}},
+    {"GREEN", {78, 200, 104}},   {"TEAL", {44, 196, 180}},   {"BLUE", {74, 138, 240}},
+    {"PURPLE", {156, 100, 236}}, {"PINK", {240, 98, 168}},   {"WHITE", {236, 238, 244}},
+    {"GRAY", {128, 136, 152}},   {"BLACK", {0, 0, 0}},       {"GOLD", {255, 190, 70}},
+    {"LIME", {176, 240, 60}},    {"SKY", {120, 206, 255}},   {"VIOLET", {200, 160, 255}},
+    {"CREAM", {255, 240, 206}},  {"NAVY", {14, 24, 72}},     {"MAROON", {80, 12, 24}},
+    {"FOREST", {10, 56, 32}},
+};
+constexpr int kOverlayColorCount =
+    static_cast<int>(sizeof(kOverlayColors) / sizeof(kOverlayColors[0]));
+
 struct NamedTheme {
     const char* name;
     int main; // numbers in kUiColors

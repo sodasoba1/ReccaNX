@@ -203,8 +203,6 @@ public:
             finish_catching_up();
         }
     }
-    static constexpr u16 kFrameWait = 0xE510u;    // start of that loop in the fixed bank
-    static constexpr u16 kFrameWaitEnd = 0xE528u; // its last byte
 
     // Synthesize all audio up to the current cycle.
     void flush_audio();

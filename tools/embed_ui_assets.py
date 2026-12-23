@@ -11,7 +11,13 @@ OUTPUT = ROOT / "port" / "platform" / "ui_assets.cpp"
 FILES = (("kFontFile", "Rajdhani-Bold-latin.ttf"), ("kLogoFile", "logo.png"),
          ("kOrbitronFile", "fonts/Orbitron.ttf"), ("kRussoFile", "fonts/RussoOne-Regular.ttf"),
          ("kBebasFile", "fonts/BebasNeue-Regular.ttf"),
-         ("kPressStartFile", "fonts/PressStart2P-Regular.ttf"))
+         ("kPressStartFile", "fonts/PressStart2P-Regular.ttf"),
+         ("kVt323File", "fonts/VT323-Regular.ttf"),
+         ("kSilkscreenFile", "fonts/Silkscreen-Regular.ttf"),
+         ("kAudiowideFile", "fonts/Audiowide-Regular.ttf"),
+         ("kOxaniumFile", "fonts/Oxanium-Regular.ttf"),
+         ("kShareTechFile", "fonts/ShareTechMono-Regular.ttf"),
+         ("kBungeeFile", "fonts/Bungee-Regular.ttf"))
 
 
 def render() -> str:

@@ -67,14 +67,18 @@ enum class PadButton : unsigned {
 constexpr unsigned kPadButtonCount = static_cast<unsigned>(PadButton::kCount);
 const char* pad_button_name(PadButton button);
 
-enum class PadAction { kNone, kA, kB, kBoth, kSelect, kStart, kMenu, kCount };
+enum class PadAction {
+    kNone, kA, kB, kBoth, kSelect, kStart, kMenu,
+    // Saved by number, so new ones go at the end.
+    kPreviousMusic, kNextMusic, kCount
+};
 const char* pad_action_name(PadAction action);
 
 using PadMap = std::array<PadAction, kPadButtonCount>;
 // Like an NES controller with its B left and below, and A right and above.
 constexpr PadMap kDefaultPadMap{
     PadAction::kA, PadAction::kB, PadAction::kA, PadAction::kB, PadAction::kMenu,
-    PadAction::kMenu, PadAction::kNone, PadAction::kNone, PadAction::kStart,
+    PadAction::kMenu, PadAction::kPreviousMusic, PadAction::kNextMusic, PadAction::kStart,
     PadAction::kSelect, PadAction::kNone, PadAction::kNone,
 };
 

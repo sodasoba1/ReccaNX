@@ -2,6 +2,7 @@
 
 #include "platform/input.hpp"
 #include "runtime/dispatch.hpp"
+#include "runtime/game_info.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -23,42 +24,17 @@ constexpr std::size_t kWarmMarker = 0x07FFu;    // kWarmValue once the score tab
 constexpr std::uint8_t kLivesCodeOn = 0xF8u;
 constexpr std::uint8_t kWarmValue = 0x39u;
 
-// The stage script: a list of commands for enemies, bosses and backgrounds.
-constexpr std::size_t kScriptPointer = 0x006Fu; // two bytes, low first
-constexpr std::size_t kScriptWait = 0x0074u;    // frames until the next command
 constexpr std::uint32_t kStageRunning = 960u;   // the stage script has started
 
-// Where each boss fight begins in the stage scripts, in the order of the game.
-// Stage 4 is a boss rush; the four listed here meet the player for the first time.
-struct Boss {
-    int stage;
-    std::uint16_t script;
-    const char* place;
-};
-constexpr Boss kBosses[] = {
-    {1, 0x996Eu, "FROM STAGE 1"},
-    {2, 0xA098u, "FROM STAGE 2"},
-    {3, 0xA343u, "FROM STAGE 3, FIRST BOSS"},
-    {3, 0xA346u, "FROM STAGE 3, SECOND BOSS"},
-    {4, 0xA39Eu, "FROM STAGE 4, FIRST BOSS"},
-    {4, 0xA62Fu, "FROM STAGE 4, SIXTH BOSS"},
-    {4, 0xA712u, "FROM STAGE 4, EIGHTH BOSS"},
-    {4, 0xA7DDu, "FROM STAGE 4, LAST BOSS"},
-    {5, 0xB1E3u, "FROM AREA 1"},
-    {6, 0xB485u, "FROM AREA 2"},
-    {11, 0xBFE4u, "FROM AREA 7, THE END OF THE GAME"},
-};
-static_assert(std::size(kBosses) == kBossCount);
+// The stage scripts are in banks 8 and 9, which the game maps from $8000 on.
+constexpr std::size_t kScriptBank = 8u;
+constexpr std::uint8_t kCommandWait = 0x67u; // with the number of ticks behind it
 
-// The first two formations of stage 1 in the PRG (bank 8, $9842 and $984A): how
-// many enemies and which one.  All enemy commands have the same length.
-constexpr std::size_t kFormation1 = 0x11842u;
-constexpr std::size_t kFormation2 = 0x1184Au;
-
-// The unused logo screen.  The intro ends at kIntroEnd; the routine was meant to
-// be called there.
-constexpr std::uint16_t kIntroEnd = 0xD4BFu;
-constexpr std::uint16_t kLogoRoutine = 0xD4C7u;
+// Bits of the flags of the ship and its options.
+constexpr std::uint8_t kInvincible = 0x40u;
+constexpr std::uint8_t kOptionFlags = 0x8Bu; // in use, second tile page, palette 3
+constexpr std::uint8_t kOptionType = 2u;
+constexpr std::ptrdiff_t kEnemySlots = 32;
 
 constexpr int kDigitsPerPlace = 9;  // 1..9
 constexpr int kFirstPlace = 2;      // limits start at 100
@@ -89,27 +65,83 @@ void run_to_frame(Machine& machine, std::uint32_t frame, std::uint8_t buttons) {
     }
 }
 
-void start_boss(Machine& machine, const Boss& boss) {
+void set_script(Machine& machine, std::uint16_t script) {
+    machine.ram[game::kScriptPtr] = static_cast<std::uint8_t>(script & 0xFFu);
+    machine.ram[game::kScriptPtr + 1u] = static_cast<std::uint8_t>(script >> 8u);
+    machine.ram[game::kScriptWait] = 0;
+}
+
+int script_position(const Machine& machine) {
+    return machine.ram[game::kScriptPtr] + machine.ram[game::kScriptPtr + 1u] * 0x100;
+}
+
+void run_one_frame(Machine& machine) {
+    const std::uint32_t frame = machine.frame;
+    while (machine.frame == frame) {
+        run_block(machine);
+    }
+    if (machine.apu.pending_samples() > Apu::kSampleRate / 4u) {
+        (void)machine.apu.take_samples();
+    }
+}
+
+// Let the stage run without the player until its script is at a part.  Nothing hurts the
+// ship, and what does not leave by itself goes after a while: bosses, or enemies that
+// the script waits for.
+void run_to_part(Machine& machine, std::uint16_t script, const BootProgress& progress) {
+    constexpr std::uint32_t kLongest = 60000u; // frames, twice as long as any stage
+    constexpr int kPatience = 300;
+    // The script stops at a waiting command in place of the part's first one.
+    const std::size_t place = kScriptBank * 0x2000u + script - 0x8000u;
+    const std::array<std::uint8_t, 2> command{machine.prg[place], machine.prg[place + 1u]};
+    machine.prg[place] = kCommandWait;
+    machine.prg[place + 1u] = 1u;
+    const std::uint32_t start = machine.frame;
+    int position = 0;
+    int same = 0;
+    while (script_position(machine) != script + 2 && machine.frame - start < kLongest) {
+        machine.ram[game::kShipFlags] |= kInvincible;
+        machine.ram[game::kShipTimer] = 0x40u;
+        run_one_frame(machine);
+        same = script_position(machine) == position ? same + 1 : 0;
+        position = script_position(machine);
+        if (same > kPatience && machine.ram[game::kScriptWait] == 0u) {
+            std::fill_n(machine.ram.begin() + game::kEnemyFlags, kEnemySlots, std::uint8_t{0});
+            machine.ram[game::kScriptRunning] = 1u;
+            same = 0;
+        }
+        if (progress && !progress()) {
+            break;
+        }
+    }
+    machine.prg[place] = command[0];
+    machine.prg[place + 1u] = command[1];
+    set_script(machine, script);
+    machine.ram[game::kShipTimer] = 0x60u; // a moment to look around
+    machine.ram[game::kCharge] = 0u;
+    machine.ram[game::kShipX] = 128u; // where every life starts
+    machine.ram[game::kShipY] = 176u;
+}
+
+void start_boss(Machine& machine, int boss) {
     run_to_frame(machine, kStageRunning, 0);
-    machine.ram[kScriptPointer] = static_cast<std::uint8_t>(boss.script & 0xFFu);
-    machine.ram[kScriptPointer + 1u] = static_cast<std::uint8_t>(boss.script >> 8u);
-    machine.ram[kScriptWait] = 0;
+    set_script(machine, game_info().fights[static_cast<std::size_t>(boss - 1)]);
 }
 
 // Call the logo screen from the end of the intro, like a JSR that returns there.
 // The game then goes on to the title screen.
 void call_logo_screen(Machine& machine) {
-    machine.push(static_cast<std::uint8_t>((kIntroEnd - 1u) >> 8u));
-    machine.push(static_cast<std::uint8_t>((kIntroEnd - 1u) & 0xFFu));
-    machine.pc = kLogoRoutine;
+    machine.push(static_cast<std::uint8_t>((game_info().intro_end - 1u) >> 8u));
+    machine.push(static_cast<std::uint8_t>((game_info().intro_end - 1u) & 0xFFu));
+    machine.pc = game_info().logo_screen;
 }
 
 void start_logo_screen(Machine& machine) {
     machine.controller_state = 0;
-    while (machine.pc != kIntroEnd && machine.frame < kTitleFrame) {
+    while (machine.pc != game_info().intro_end && machine.frame < kTitleFrame) {
         run_block(machine);
     }
-    if (machine.pc == kIntroEnd) {
+    if (machine.pc == game_info().intro_end) {
         call_logo_screen(machine);
     }
 }
@@ -143,20 +175,25 @@ std::uint8_t held_code(StartMode mode) {
 }
 
 // From the title screen into a game.
-void start_mode(Machine& machine, const BootOptions& options) {
-    const Boss& boss = kBosses[std::clamp(options.boss, 1, kBossCount) - 1];
+void start_mode(Machine& machine, const BootOptions& options, const BootProgress& progress) {
+    const int boss = std::clamp(options.boss, 1, kBossCount);
     const bool practice = options.mode == StartMode::kBossPractice;
     machine.ram[kSelectedMode] = options.mode == StartMode::kScoreAttack ? 1u
         : options.mode == StartMode::kTimeAttack ? 2u : 0u;
     if (practice || options.mode == StartMode::kNormal) {
-        const int stage = practice ? boss.stage : std::clamp(options.stage, 1, kStageCount);
+        const int stage = practice ? game::kFights[boss - 1].stage : std::clamp(options.stage, 1, kStageCount);
         machine.ram[kStageIndex] = static_cast<std::uint8_t>(stage - 1);
     }
     run_to_frame(machine, kStartReleased, button_bit(Button::kStart));
     run_to_frame(machine, kModeChosen, held_code(options.mode));
     if (practice) {
         start_boss(machine, boss);
+    } else if (const StagePart* const part = stage_part(options)) {
+        run_to_part(machine, part->script, progress);
+    } else {
+        return; // the start of a stage takes the ship's weapons away
     }
+    take_loadout(machine, options);
 }
 
 // Frames to play before the picture is taken, chosen by eye: the boss is in view,
@@ -166,7 +203,7 @@ constexpr unsigned kStageFrames[] = {
     800, 800, 500, 800, 600, 700, 500, 1000, 900, 900, 900, 1000,
 };
 constexpr unsigned kBossFrames[] = {
-    200, 300, 500, 500, 200, 600, 500, 200, 900, 400, 900,
+    200, 300, 500, 500, 200, 600, 500, 500, 200, 900, 400, 900,
 };
 static_assert(std::size(kStageFrames) == kStageCount);
 static_assert(std::size(kBossFrames) == kBossCount);
@@ -174,12 +211,25 @@ static_assert(std::size(kBossFrames) == kBossCount);
 constexpr unsigned kUnusedEnemyFrames[] = {335, 460};
 static_assert(std::size(kUnusedEnemyFrames) == 2u);
 
+unsigned frames_after(const StagePart& part) {
+    constexpr unsigned kPartFrames = 150u;
+    for (std::size_t boss = 0; boss < kFightCount; ++boss) {
+        if (game::kFights[boss].enemy == part.enemy) {
+            return kBossFrames[boss];
+        }
+    }
+    return kPartFrames;
+}
+
 unsigned frames_to_play(const BootOptions& options) {
     if (options.unused_enemy > 0) {
         return kUnusedEnemyFrames[std::min(options.unused_enemy, 2) - 1];
     }
     switch (options.mode) {
     case StartMode::kNormal:
+        if (const StagePart* const part = stage_part(options)) {
+            return frames_after(*part);
+        }
         return kStageFrames[std::clamp(options.stage, 1, kStageCount) - 1];
     case StartMode::kBossPractice:
         return kBossFrames[std::clamp(options.boss, 1, kBossCount) - 1];
@@ -226,16 +276,11 @@ const char* stage_name(int stage) {
 }
 
 const char* boss_name(int boss) {
-    constexpr const char* kNames[] = {
-        "BOSS 1", "BOSS 2", "BOSS 3", "BOSS 4", "BOSS 5", "BOSS 6",
-        "BOSS 7", "BOSS 8", "BOSS 9", "BOSS 10", "FINAL BOSS",
-    };
-    static_assert(std::size(kNames) == kBossCount);
-    return kNames[std::clamp(boss, 1, kBossCount) - 1];
+    return game::kFights[std::clamp(boss, 1, kBossCount) - 1].name;
 }
 
 const char* boss_place(int boss) {
-    return kBosses[std::clamp(boss, 1, kBossCount) - 1].place;
+    return game::kFights[std::clamp(boss, 1, kBossCount) - 1].place;
 }
 
 int time_limit_score(int step) {
@@ -248,12 +293,12 @@ int time_limit_score(int step) {
 
 void place_unused_enemies(Machine& machine, const PrgRom& original, bool enemy_00,
                           bool enemy_3e) {
-    place_enemy(machine, original, kFormation1, 0x00u, enemy_00);
-    place_enemy(machine, original, kFormation2, 0x3Eu, enemy_3e);
+    place_enemy(machine, original, game_info().formations[0], 0x00u, enemy_00);
+    place_enemy(machine, original, game_info().formations[1], 0x3Eu, enemy_3e);
 }
 
 bool finish_intro(Machine& machine, const BootOptions& options, bool& show_logo) {
-    if (show_logo && machine.pc == kIntroEnd) {
+    if (show_logo && machine.pc == game_info().intro_end) {
         show_logo = false;
         call_logo_screen(machine);
     }
@@ -264,7 +309,60 @@ bool finish_intro(Machine& machine, const BootOptions& options, bool& show_logo)
     return true;
 }
 
-void boot_game(Machine& machine, const BootOptions& options, const HighScores* scores) {
+const char* weapon_name(int weapon) {
+    constexpr const char* kNames[] = {"AS AT THE START", "VULCAN", "LASER", "BEAM", "FIVE WAY",
+                                      "HOMING"};
+    static_assert(std::size(kNames) == kWeaponCount + 1);
+    return kNames[std::clamp(weapon, 0, kWeaponCount)];
+}
+
+const char* option_name(int option) {
+    constexpr const char* kNames[] = {"NONE", "F - FORWARD", "B - BACKWARD", "C - STEERED",
+                                      "R - ROTATE", "S - SEARCH"};
+    static_assert(std::size(kNames) == kOptionCount + 1);
+    return kNames[std::clamp(option, 0, kOptionCount)];
+}
+
+int part_count(int stage) {
+    const std::vector<StagePart>& parts = game_info().parts;
+    return static_cast<int>(std::count_if(parts.begin(), parts.end(), [stage](const StagePart& part) {
+        return part.stage == stage;
+    }));
+}
+
+const StagePart* stage_part(const BootOptions& options) {
+    int left = options.mode == StartMode::kNormal ? options.part : 0;
+    for (const StagePart& part : game_info().parts) {
+        if (part.stage == options.stage && left > 0 && --left == 0) {
+            return &part;
+        }
+    }
+    return nullptr;
+}
+
+bool ship_is_ready(const Machine& machine) {
+    return machine.frame >= kStageRunning;
+}
+
+void take_loadout(Machine& machine, const BootOptions& options) {
+    machine.ram[game::kMainWeapon] =
+        static_cast<std::uint8_t>(std::clamp(options.weapon, 1, kWeaponCount) - 1);
+    machine.ram[game::kMainWeaponLevel] = options.weapon == 0
+        ? std::uint8_t{0} : static_cast<std::uint8_t>(std::clamp(options.weapon_level, 1, kWeaponLevels) - 1);
+    // The two options circle around the ship, one on each side.
+    const std::array<std::uint8_t, 2> angles{0x20u, 0x60u};
+    const bool any = options.option > 0;
+    for (std::size_t slot = 1; slot <= angles.size(); ++slot) {
+        machine.ram[game::kShipFlags + slot] = any ? kOptionFlags : std::uint8_t{0};
+        machine.ram[game::kShipType + slot] = kOptionType;
+        machine.ram[game::kShipTimer + slot] = angles[slot - 1u];
+    }
+    machine.ram[game::kOptionType] = any
+        ? static_cast<std::uint8_t>(std::min(options.option, kOptionCount) - 1) : std::uint8_t{0};
+}
+
+void boot_game(Machine& machine, const BootOptions& options, const HighScores* scores,
+               const BootProgress& progress) {
     machine.power_on();
     machine.no_slowdown = false; // the steps below count on the original timing
     if (options.mode == StartMode::kIntro) {
@@ -286,7 +384,7 @@ void boot_game(Machine& machine, const BootOptions& options, const HighScores* s
             write_high_scores(machine, *scores);
         }
         if (options.mode != StartMode::kTitle) {
-            start_mode(machine, options);
+            start_mode(machine, options, progress);
         }
     }
 
@@ -299,14 +397,14 @@ void boot_game(Machine& machine, const BootOptions& options, const HighScores* s
     (void)machine.apu.take_samples();
 }
 
-VideoFrame make_preview(const PrgRom& original, const ChrImage& chr,
-                               const BootOptions& options) {
+VideoFrame make_preview(const PrgRom& original, const ChrImage& chr, const BootOptions& options,
+                        const BootProgress& progress) {
     const auto machine = std::make_unique<Machine>();
     machine->prg = original;
     machine->chr = chr;
     place_unused_enemies(*machine, original, options.unused_enemy == 1,
                          options.unused_enemy == 2);
-    boot_game(*machine, options, nullptr);
+    boot_game(*machine, options, nullptr, progress);
 
     const std::uint32_t last = machine->frame + frames_to_play(options);
     VideoFrame picture;

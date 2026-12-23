@@ -1,5 +1,6 @@
 #include "platform/canvas.hpp"
 #include "platform/options.hpp"
+#include "runtime/game_addresses.hpp"
 #include "platform/overlay.hpp"
 #include "platform/screen_look.hpp"
 #include "platform/screens.hpp"
@@ -16,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -685,15 +687,16 @@ void test_options_menu() {
           "USE IT takes the file");
     select(menu, settings, MenuItem::kSong);
     menu.adjust(settings, 1);
-    check(menu.value(settings, MenuItem::kSong) == "8 OF 255", "song step");
+    check(menu.value(settings, MenuItem::kSong) == "8 OF 255" && choice.song == 8
+              && menu.value(settings, MenuItem::kUseMusic) == "[X]",
+          "a song step keeps the file in use");
     select(menu, settings, MenuItem::kTrack);
     menu.adjust(settings, 1);
     check(menu.value(settings, MenuItem::kMusicFile) == "ORIGINAL"
               && menu.value(settings, MenuItem::kUseMusic) == "[X]",
           "each track has its own choice");
     menu.adjust(settings, -1);
-    check(menu.value(settings, MenuItem::kSong) == "7 OF 255",
-          "a song that was not taken is forgotten");
+    check(menu.value(settings, MenuItem::kSong) == "8 OF 255", "and keeps it");
     menu.back(settings);
     check(menu.page() == MenuPage::kAudio
               && menu.selected_item(settings) == MenuItem::kChangeMusic,
@@ -701,12 +704,22 @@ void test_options_menu() {
     open_music_page();
     select(menu, settings, MenuItem::kMusicFile);
     menu.activate(settings);
-    check(menu.page() == MenuPage::kJukebox && menu.choosing_music(), "A opens the jukebox");
-    menu.set_music({"ONE.NSF", 1});
-    menu.back(settings);
+    check(menu.page() == MenuPage::kJukebox && menu.picking() == Jukebox::Picking::kMusic,
+          "A opens the jukebox to choose");
+    menu.take_music(settings, {"ONE.NSF", 1});
     check(menu.page() == MenuPage::kMusic && menu.music().file == "ONE.NSF"
               && menu.selected_item(settings) == MenuItem::kMusicFile,
-          "B comes back with what it played");
+          "the choice comes back");
+    check(settings.music[static_cast<std::size_t>(menu.track())].file == "ONE.NSF",
+          "and is in use at once");
+    select(menu, settings, MenuItem::kRandomMusic);
+    settings.music_rules.random = RandomMusic::kFolder;
+    select(menu, settings, MenuItem::kMusicFolder);
+    menu.activate(settings);
+    check(menu.picking() == Jukebox::Picking::kFolder, "a folder for all other tracks");
+    menu.take_music(settings, {"A/B/", 0});
+    check(settings.music_rules.folder == "A/B/" && menu.page() == MenuPage::kMusic
+              && menu.selected_item(settings) == MenuItem::kMusicFolder, "the folder is taken");
 
     menu.open();
     select(menu, settings, MenuItem::kColors);
@@ -782,7 +795,7 @@ void test_options_menu() {
     };
     select(menu, settings, MenuItem::kPadZL);
     menu.adjust(settings, 1);
-    check(action(PadButton::kZL) == PadAction::kA, "a button gets another action");
+    check(action(PadButton::kZL) == PadAction::kNextMusic, "a button gets another action");
     select(menu, settings, MenuItem::kPadL);
     menu.adjust(settings, 1);
     check(action(PadButton::kL) != PadAction::kMenu, "one of two menu buttons");
@@ -793,7 +806,8 @@ void test_options_menu() {
     menu.activate(settings);
     check(settings.pad_map == kDefaultPadMap, "back to normal");
     open_music_page();
-    settings.random_music = RandomMusic::kBoth;
+    settings.music_rules.random = RandomMusic::kFolder;
+    settings.music_rules.folder = "A FOLDER WITH A VERY LONG NAME/AND ANOTHER ONE/";
     check_page();
     settings.background_files = {"A VERY LONG FILE NAME FOR A PICTURE.JPEG"};
     settings.background = settings.background_files.front();
@@ -832,18 +846,25 @@ void test_options_menu() {
           "a part joins the one before");
     select(menu, settings, MenuItem::kPartSize);
     menu.adjust(settings, 1);
-    check(settings.overlay.item(OverlayPart::kLives).size == 1, "a size of its own");
+    check(settings.overlay.item(settings.overlay.leader(OverlayPart::kLives)).size == 1,
+          "a size of its own, for the whole box");
 
     // Moving the box moves its first part; B undoes, A keeps.
     const OverlayPart first = settings.overlay.leader(OverlayPart::kLives);
     select(menu, settings, MenuItem::kMovePart);
     menu.activate(settings);
     check(menu.picture(settings).arrange && menu.carrying(), "the box is picked up");
-    menu.arrange(settings, 3, -2); // steps of 4
-    check(settings.overlay.item(first).x == 12 && settings.overlay.item(first).y == -8,
-          "the box moves");
+    const Area screen{0.0f, 0.0f, 640.0f, 360.0f};
+    const Area spot{40.0f, 24.0f, 100.0f, 20.0f};
+    menu.put(settings, spot, screen);
+    check(settings.overlay.item(first).pinned && settings.overlay.item(first).x == 40
+              && settings.overlay.item(first).y == 24
+              && settings.overlay.item(first).place == Place::kTopLeft
+              && settings.overlay.leader(OverlayPart::kLives) == first,
+          "the box moves with all its parts");
     menu.back(settings);
-    check(settings.overlay.item(first).x == 0 && settings.overlay.item(first).y == 0,
+    check(!settings.overlay.item(first).pinned
+              && settings.overlay.item(first).place == Place::kBottomMiddle,
           "B puts it back");
     if (menu.page() != MenuPage::kOverlayPart) {
         menu.back(settings);
@@ -851,9 +872,9 @@ void test_options_menu() {
     check(menu.page() == MenuPage::kOverlayPart, "B returns to the part");
     select(menu, settings, MenuItem::kMovePart);
     menu.activate(settings);
-    menu.arrange(settings, 3, -2); // steps of 4
+    menu.put(settings, spot, screen);
     menu.activate(settings);
-    check(!menu.carrying() && settings.overlay.item(first).x == 12, "A keeps the place");
+    check(!menu.carrying() && settings.overlay.item(first).x == 40, "A keeps the place");
     while (menu.page() != MenuPage::kOverlayPart) {
         menu.back(settings);
     }
@@ -869,17 +890,17 @@ void test_options_menu() {
     while (menu.value(settings, MenuItem::kLayout) != "YOUR OWN") {
         menu.adjust(settings, 1);
     }
-    check(settings.overlay.item(first).x == 12, "the own layout comes back after the presets");
+    check(settings.overlay.item(first).x == 40, "the own layout comes back after the presets");
 
     // On the page that shows the overlay itself: sizes, and boxes that join and part.
-    settings.overlay.from_text("score1x40y8 time3");
+    settings.overlay.from_text("score1h40v8 time3");
     menu.open();
     select(menu, settings, MenuItem::kOverlay);
     menu.activate(settings);
     select(menu, settings, MenuItem::kArrange);
     menu.activate(settings);
     while (menu.part() != OverlayPart::kTime) {
-        menu.arrange(settings, 1, 0);
+        menu.choose_next(settings, 1);
     }
     menu.resize(settings, 1);
     check(settings.overlay.item(OverlayPart::kTime).size
@@ -915,6 +936,36 @@ void test_options_menu() {
         }
     }
     check(settings.status_line == StatusLine::kCovered, "the preset for the panel turns it on");
+    settings.overlay.from_text("");
+    settings.status_line = StatusLine::kCutOff;
+    settings.status_before = 0;
+    while (menu.value(settings, MenuItem::kLayout) != "STATUS LINE") {
+        menu.adjust(settings, 1);
+    }
+    check(settings.status_line == StatusLine::kCovered, "the panel instead of the cut off line");
+    menu.adjust(settings, 1);
+    check(settings.status_line == StatusLine::kCutOff, "the next preset gives it back");
+    settings.overlay.from_text("score6");
+    select(menu, settings, MenuItem::kScore);
+    menu.adjust(settings, 1);
+    check(settings.overlay.item(OverlayPart::kScore).place == Place::kStatusLeft
+              && settings.status_line == StatusLine::kCovered, "a part there turns the panel on");
+    menu.adjust(settings, -1);
+    check(settings.status_line == StatusLine::kCutOff, "and off when it leaves");
+
+    // A box that loses its first part stays where it is.
+    settings.overlay.from_text("score1h40v8s3 time1/ lives1");
+    settings.overlay.set_place(OverlayPart::kScore, Place::kOff);
+    check(settings.overlay.to_text().find("time1h40v8s3") != std::string::npos,
+          "the next part takes over the box");
+    settings.overlay.from_text("score1 time1/ lives2");
+    settings.overlay.set_place(OverlayPart::kScore, Place::kTopMiddle);
+    check(settings.overlay.leader(OverlayPart::kTime) == OverlayPart::kScore
+              && settings.overlay.leader(OverlayPart::kLives) == OverlayPart::kLives,
+          "a box goes to another place as a whole");
+    settings.overlay.from_text("score3x-20y12");
+    check(settings.overlay.to_text().rfind("score3h-28v20 ", 0) == 0, "from version 1.0");
+    settings.overlay.from_text("");
     check_page();
 
     settings.turn = Turn::kRight;
@@ -977,11 +1028,24 @@ void test_settings_text() {
     changed.music[kTrackCount - 1] = MusicChoice{"song.mp3", 1};
     changed.swap = {3, 11};
     changed.background = "My = picture.png";
-    changed.overlay.from_text("score3x12y-8s2 high_score3+ fps6 buttons9 time3/");
+    changed.overlay.from_text("score3h-12v8s2 high_score3+ fps6 buttons9 time3/");
     changed.own_overlay.from_text("time1x-5");
     changed.overlay_font = 2;
     changed.pad_map[static_cast<std::size_t>(PadButton::kZR)] = PadAction::kBoth;
-    changed.random_music = RandomMusic::kBoth;
+    changed.music_rules = {RandomMusic::kFolder, "Games/NES = 1/", true};
+    changed.music[1] = MusicChoice{"Games/", 0};
+    changed.overlay_look = {BoxStyle::kOpaque, BoxShape::kCut, 5, 3, 1, 2, 3, kOverlayColorCount};
+    changed.overlay_beside = true;
+    changed.overlay_grid = 3;
+    changed.status_before = 2;
+    changed.picture_side = Side::kRight;
+    changed.picture_size = 85;
+    changed.rumble = Rumble::kStrong;
+    changed.hitboxes = true;
+    changed.boot.part = 4;
+    changed.boot.weapon = 5;
+    changed.boot.weapon_level = 3;
+    changed.boot.option = 2;
     changed.overlay_size = OverlaySize::kHuge;
     changed.main_color = 5;
     changed.second_color = 4;
@@ -997,16 +1061,27 @@ void test_settings_text() {
               && loaded.overlay.item(OverlayPart::kTime).joined == Join::kBelow
               && loaded.overlay.item(OverlayPart::kButtons).place == Place::kStatusRight
               && loaded.overlay.position(OverlayPart::kHighScore) == 2
-              && loaded.overlay.item(OverlayPart::kScore).y == -8
+              && loaded.overlay.item(OverlayPart::kScore).pinned
+              && loaded.overlay.item(OverlayPart::kScore).x == -12
               && loaded.overlay.item(OverlayPart::kScore).size == 2
               && loaded.own_overlay == changed.own_overlay
               && loaded.pad_map == changed.pad_map,
           "looks and layouts are saved");
-    settings_from_text("volume=99\nmain_color=99\nvolume=-1\nfilter=x\nunknown=1\nmusic_99=1 x\nmusic_3=x\nmusic_3=0 x\nstart_stage=0\n=\n\n",
+    settings_from_text("volume=99\nmain_color=99\nvolume=-1\nfilter=x\nunknown=1\nmusic_99=1 x\nmusic_3=x\nmusic_3=-1 x\nstart_stage=0\n=\n\n",
                        loaded);
     check(settings_to_text(loaded) == text, "bad settings are ignored");
     settings_from_text("volume=7\r\npalette=GRAY\r\nscaling=0", loaded);
     check(loaded.palette == "GRAY", "palette name without the line end");
+    check(loaded.music[1].is_folder() && loaded.music[1].song == 0
+              && loaded.music_rules == changed.music_rules, "folders in place of files");
+    Settings older;
+    settings_from_text("pad_zl=0\npad_zr=3\n", older);
+    check(older.pad_map[static_cast<std::size_t>(PadButton::kZL)] == PadAction::kPreviousMusic
+              && older.pad_map[static_cast<std::size_t>(PadButton::kZR)] == PadAction::kBoth,
+          "ZL of older files gets its new use, a set one stays");
+    settings_from_text("version=2\npad_zl=0\n", older);
+    check(older.pad_map[static_cast<std::size_t>(PadButton::kZL)] == PadAction::kNone,
+          "and can be turned off");
     settings_from_text("hide_status=1\n", loaded);
     check(loaded.status_line == StatusLine::kCutOff, "HIDE STATUS LINE of older files");
     settings_from_text("show_fps=1\n", loaded);
@@ -1109,14 +1184,92 @@ void test_overlay() {
     check(place_pills(canvas, wide, Font::kOverlayTiny, parts).boxes.front().place
               == Place::kBottomLeft, "without the panel they are at the bottom");
 
+    line[0].pinned = true;
     line[0].x = 5000.0f;
     line[0].y = -40.0f;
     const Placement moved = place_pills(canvas, wide, Font::kSmall, line);
     const Area& box = moved.boxes.front().area;
-    check(moved.boxes.front().x < 5000.0f && box.x + box.width <= wide.width,
+    check(moved.boxes.front().pinned && box.x + box.width <= wide.width,
           "a moved box stays on the screen");
 
+    // A pinned box stays where it is, whatever happens around it.
+    std::vector<Pill> own{{Place::kTopLeft, "TIME", "00:00:00"},
+                          {Place::kTopLeft, "BOSS", "40"},
+                          {Place::kTopLeft, "HP", "9", "", Join::kBeside},
+                          {Place::kTopRight, "SCORE", "0123456"}};
+    own[1].pinned = own[3].pinned = true;
+    own[1].x = 8.0f;
+    own[1].y = 8.0f;
+    own[3].x = -10.0f;
+    own[3].y = 30.0f;
+    const auto area_of = [](const Placement& in, std::size_t leader) {
+        const auto found = std::find_if(in.boxes.begin(), in.boxes.end(),
+                                        [leader](const PlacedBox& b) { return b.leader == leader; });
+        return found == in.boxes.end() ? Area{} : found->area;
+    };
+    const Placement usual = place_pills(canvas, wide, Font::kSmall, own);
+    const Area game_area{128.0f, 0.0f, 384.0f, 360.0f};
+    for (const Placement& other :
+         {place_pills(canvas, wide, Font::kSmall, own, 2, true, &panel),
+          place_beside(canvas, wide, game_area, Font::kSmall, own, 0, true)}) {
+        check(area_of(other, 1).x == 8.0f && area_of(other, 1).y == 8.0f
+                  && area_of(other, 1).width == area_of(usual, 1).width
+                  && area_of(other, 3).x == area_of(usual, 3).x
+                  && area_of(other, 3).y == 30.0f, "a pinned box does not move or shrink");
+    }
+    check(area_of(usual, 0).y >= 8.0f + area_of(usual, 1).height, "the others make room");
+    own[3].value = "12";
+    const Area less = area_of(place_pills(canvas, wide, Font::kSmall, own), 3);
+    check(std::fabs(less.x + less.width - 630.0f) < 0.01f, "it grows away from its side");
+    own[1].value.clear();
+    const Placement gone = place_pills(canvas, wide, Font::kSmall, own);
+    check(area_of(gone, 1).x == 8.0f && gone.boxes.size() == 3u,
+          "parts stay in their box when its first one is hidden");
+
+    // Beside the game: nothing overlaps it, whatever its side.
+    std::vector<Pill> all;
+    for (int place = 1; place <= 6; ++place) {
+        all.push_back({static_cast<Place>(place), "SCORE", "0123456"});
+        all.push_back({static_cast<Place>(place), "TIME", "00:00:00", "", Join::kBeside});
+    }
+    for (const float left : {0.0f, 128.0f, 256.0f}) {
+        const Area game{left, 0.0f, 384.0f, 360.0f};
+        const Placement beside =
+            place_beside(canvas, wide, game, Font::kOverlayTiny, all, 0, false);
+        bool clear = beside.fits;
+        std::size_t shown = 0;
+        for (const PlacedBox& other : beside.boxes) {
+            const Area& at = other.area;
+            clear = clear && (at.x + at.width <= game.x || at.x >= game.x + game.width);
+            shown += other.pills.size();
+        }
+        check(clear && shown == all.size(), "boxes beside the game");
+    }
+    check(place_beside(canvas, wide, wide, Font::kOverlayTiny, all).boxes.size()
+              == place_pills(canvas, wide, Font::kOverlayTiny, all).boxes.size(),
+          "without room they stay on the game");
+
     const auto machine = std::make_unique<recca::Machine>();
+    BossHealth boss;
+    boss.update(*machine);
+    check(!boss.fighting(), "no boss");
+    machine->ram[recca::game::kEnemyFlags] = 0x80u;
+    machine->ram[recca::game::kEnemyType] = 0x60u;
+    machine->ram[recca::game::kEnemyHp] = 0x80u;
+    boss.update(*machine);
+    check(boss.fighting() && boss.level() == 1.0f && std::string(boss.name()) == "GUNSHIP",
+          "a boss that cannot be hit yet");
+    machine->ram[recca::game::kEnemyHp] = 64u;
+    boss.update(*machine);
+    machine->ram[recca::game::kEnemyHp] = 16u;
+    boss.update(*machine);
+    machine->ram[recca::game::kEnemyHp] = 0u; // it hides
+    boss.update(*machine);
+    check(boss.points() == 16 && boss.level() == 0.25f, "a quarter is left");
+    machine->ram[recca::game::kEnemyType] = 0x72u; // explodes
+    boss.update(*machine);
+    check(!boss.fighting(), "the boss is gone");
+
     check(score_text(*machine).empty(), "no score before the game has set one");
     for (std::size_t digit = 0; digit < 7u; ++digit) {
         machine->ram[0x78u + digit] = static_cast<recca::u8>(0x20u + digit);
@@ -1247,6 +1400,9 @@ void test_jukebox_folders() {
         return all;
     };
     const auto go_to = [&](const std::string& name) {
+        while (jukebox.cursor() > 0u) {
+            jukebox.move(-1);
+        }
         while (jukebox.row_name(jukebox.rows()[jukebox.cursor()]) != name) {
             const std::size_t before = jukebox.cursor();
             jukebox.move(1);
@@ -1287,6 +1443,41 @@ void test_jukebox_folders() {
     jukebox.open(options);
     check(names() == "one|", "SHOW FAVORITES");
 
+    // Choosing: a file, the files of a folder, any favorite or the original.
+    options = {};
+    jukebox.stop();
+    jukebox.set_picking(Jukebox::Picking::kMusic);
+    jukebox.open(options);
+    check(names() == "THE GAME'S OWN MUSIC|ANY FAVORITE|ANY FILE OF THE MUSIC FOLDER|"
+                     "a|A-side|b|loose|", "what can be chosen");
+    MusicChoice choice{"old", 3};
+    while (jukebox.cursor() > 0u) {
+        jukebox.move(-1);
+    }
+    check(jukebox.pick(choice) && choice.file.empty(), "the original");
+    jukebox.move(1);
+    check(jukebox.pick(choice) && choice.is_favorites(), "the favorites");
+    jukebox.move(1);
+    check(jukebox.pick(choice) && choice.file == "/", "the music folder");
+    go_to("a");
+    check(!jukebox.pick(choice), "A opens a folder");
+    jukebox.activate(options);
+    go_to("ANY FILE IN THIS FOLDER");
+    check(jukebox.pick(choice) && choice.file == "a/" && choice.is_folder(), "a folder");
+    go_to("one");
+    check(jukebox.pick(choice) && choice.file == "a/one.nsf" && choice.song == 0, "a file");
+    jukebox.adjust(options, 1);
+    jukebox.set_number({4, 9});
+    check(jukebox.pick(choice) && choice.song == 4, "with the song that was found by listening");
+    jukebox.adjust(options, -1);
+    check(jukebox.current() == nullptr, "left stops it");
+    jukebox.set_picking(Jukebox::Picking::kFolder);
+    jukebox.open(options);
+    go_to("one");
+    check(jukebox.pick(choice) && choice.file == "a/", "a file stands for its folder");
+    jukebox.set_picking(Jukebox::Picking::kNo);
+    (void)jukebox.leave_folder(options);
+
     // A long list is divided by letters.
     std::vector<std::string> many{"7th.nsf", "_x.nsf"};
     for (int i = 0; i < 300; ++i) {
@@ -1309,6 +1500,14 @@ void test_jukebox_folders() {
         jukebox.activate(options);
         check(jukebox.rows().size() == 101u && jukebox.rows().front().type == Type::kUp,
               "A opens a letter");
+        jukebox.jump_page(1);
+        check(jukebox.cursor() == 1u + kJukeboxRows, "a page down");
+        for (int page = 0; page < 20; ++page) {
+            jukebox.jump_page(1);
+        }
+        check(jukebox.cursor() == 100u, "to the end");
+        jukebox.jump_page(-1);
+        check(jukebox.cursor() == 100u - kJukeboxRows, "a page up");
         check(jukebox.leave_folder(options) && jukebox.cursor() == 1u, "B leaves it");
         jukebox.jump(-1);
         check(jukebox.cursor() == 0u, "the letter before");
@@ -1481,6 +1680,10 @@ void test_viewport() {
              0, 0, 1280, 720), "stretch fills the screen");
     check(is(compute_viewport(128, 120, 256, 240, Scaling::kInteger, Aspect::kSquare),
              0, 0, 128, 120), "integer still fits a tiny window");
+    check(is(compute_viewport(1280, 720, 256, 240, Scaling::kInteger, Aspect::kSquare, Side::kLeft),
+             0, 0, 768, 720), "at the left");
+    check(is(compute_viewport(1280, 720, 256, 240, Scaling::kFit, Aspect::kSquare, Side::kRight, 80),
+             1280 - 614, 72, 614, 576), "smaller, at the right");
 }
 
 } // namespace

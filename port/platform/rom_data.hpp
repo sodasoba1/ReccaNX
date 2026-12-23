@@ -13,10 +13,6 @@ namespace recca::platform {
 //   chr_sheet.png  editable sprite sheet (video/chr_sheet.hpp format)
 // Later runs start from prg.bin and chr.bin.  Nothing here is ever part of
 // the repository or of a built program.
-constexpr const char* kReccaPrgSha256 =
-    "963193b9afa4b20550bf51a499999efe0ae17029b8b2897a52fab29c8566c605";
-constexpr const char* kReccaChrSha256 =
-    "d37c3a1fc728e60db0c39db1a5385e9cbf469976cab5eeab713239afbc3c19fb";
 
 // Join a directory and a file name with exactly one '/'.
 std::string join_path(const std::string& directory, const std::string& name);

@@ -25,18 +25,21 @@ double pixel_aspect(Aspect aspect) {
 } // namespace
 
 Viewport compute_viewport(int out_w, int out_h, int src_w, int src_h,
-                          Scaling scaling, Aspect aspect) {
+                          Scaling scaling, Aspect aspect, Side side, int size) {
     if (scaling == Scaling::kStretch) {
         return Viewport{0, 0, out_w, out_h};
     }
     const double shape = src_w * pixel_aspect(aspect);
-    double scale = std::min(out_w / shape, static_cast<double>(out_h) / src_h);
+    double scale = std::min(out_w / shape, static_cast<double>(out_h) / src_h)
+        * std::clamp(size, kPictureSizeMin, kPictureSizeMax) / kPictureSizeMax;
     if (scaling == Scaling::kInteger && scale >= 1.0) {
         scale = std::floor(scale);
     }
     const int width = std::min(out_w, static_cast<int>(std::lround(shape * scale)));
     const int height = std::min(out_h, static_cast<int>(std::lround(src_h * scale)));
-    return Viewport{(out_w - width) / 2, (out_h - height) / 2, width, height};
+    const int left = side == Side::kLeft ? 0 : side == Side::kRight ? out_w - width
+                                                                    : (out_w - width) / 2;
+    return Viewport{left, (out_h - height) / 2, width, height};
 }
 
 } // namespace recca::platform

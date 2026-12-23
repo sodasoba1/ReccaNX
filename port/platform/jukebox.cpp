@@ -91,7 +91,8 @@ void Jukebox::add_game_tracks(std::vector<Row>& tracks) const {
 std::vector<Jukebox::Row> Jukebox::find_tracks(const JukeboxOptions& options,
                                                std::vector<Row>* folders) const {
     std::vector<Row> tracks;
-    const bool game = options.show == JukeboxShow::kAll || options.show == JukeboxShow::kGame;
+    const bool game = picking_ == Picking::kNo
+        && (options.show == JukeboxShow::kAll || options.show == JukeboxShow::kGame);
     if (!by_folder(options)) {
         for (std::size_t place = 0; place < file_count(); ++place) {
             const std::uint32_t id = files_->by_title[place];
@@ -154,6 +155,7 @@ void Jukebox::list(const JukeboxOptions& options) {
     if (letter_ != 0 || (by_folder(options) && (game_folder_ || !folder_.empty()))) {
         rows_.push_back({Row::Type::kUp, 0u});
     }
+    add_choices();
     if (letter_ == 0) {
         rows_.insert(rows_.end(), folders.begin(), folders.end());
     }
@@ -177,10 +179,61 @@ void Jukebox::list(const JukeboxOptions& options) {
     }
     track_count_ = 0;
     for (const Row& row : rows_) {
-        track_count_ += row.type == Row::Type::kTrack ? 1u : row.count;
+        track_count_ += row.type == Row::Type::kTrack ? 1u
+            : row.type == Row::Type::kAnyFile ? 0u : row.count;
     }
-    cursor_ = !rows_.empty() && rows_.front().type == Row::Type::kUp && rows_.size() > 1u ? 1u : 0u;
+    const auto first = std::find_if(rows_.begin(), rows_.end(), [](const Row& row) {
+        return row.type == Row::Type::kFolder || row.type == Row::Type::kLetter
+            || row.type == Row::Type::kTrack || row.type == Row::Type::kGameFolder;
+    });
+    cursor_ = first == rows_.end() ? 0u : static_cast<std::size_t>(first - rows_.begin());
     show_current();
+}
+
+// Rows for more than one file, before the folders.
+void Jukebox::add_choices() {
+    if (picking_ == Picking::kNo || letter_ != 0 || !text_.empty()) {
+        return;
+    }
+    if (picking_ == Picking::kMusic && folder_.empty()) {
+        rows_.push_back({Row::Type::kOriginal, 0u});
+        rows_.push_back({Row::Type::kAnyFavorite, 0u});
+    }
+    std::uint32_t first = 0;
+    std::uint32_t count = 0;
+    for (std::size_t index = 0; index < file_count(); ++index) {
+        if (starts_with(files_->files[index], folder_)) {
+            first = count++ == 0u ? static_cast<std::uint32_t>(index) : first;
+        }
+    }
+    if (count > 0u) {
+        rows_.push_back({Row::Type::kAnyFile, first, count});
+    }
+}
+
+bool Jukebox::pick(MusicChoice& choice) const {
+    if (picking_ == Picking::kNo || focus_ != Focus::kTracks || cursor_ >= rows_.size()) {
+        return false;
+    }
+    const Row& row = rows_[cursor_];
+    const std::string folder = folder_.empty() ? std::string(kWholeFolder) : folder_;
+    switch (row.type) {
+    case Row::Type::kOriginal: choice = {}; return true;
+    case Row::Type::kAnyFavorite: choice = {kFavoritesChoice, 0}; return true;
+    case Row::Type::kAnyFile: choice = {folder, 0}; return true;
+    case Row::Type::kTrack: {
+        const std::string& file = files_->files[row.id];
+        if (picking_ == Picking::kFolder) {
+            const std::size_t name = file.rfind('/') + 1u;
+            choice = {name == 0u ? std::string(kWholeFolder) : file.substr(0, name), 0};
+        } else {
+            // With the song that was found by listening
+            choice = {file, is_current(row) ? current_.number.song : 0};
+        }
+        return true;
+    }
+    default: return false;
+    }
 }
 
 // Put the cursor on the track that plays, if the list has it.
@@ -203,6 +256,10 @@ std::string Jukebox::row_name(const Row& row) const {
         const std::string& file = files_->files[row.id];
         return file.substr(folder_.size(), file.find('/', folder_.size()) - folder_.size());
     }
+    case Row::Type::kOriginal: return "THE GAME'S OWN MUSIC";
+    case Row::Type::kAnyFavorite: return "ANY FAVORITE";
+    case Row::Type::kAnyFile:
+        return folder_.empty() ? "ANY FILE OF THE MUSIC FOLDER" : "ANY FILE IN THIS FOLDER";
     case Row::Type::kTrack: break;
     }
     return row.id < file_count() ? music_title(files_->files[row.id])
@@ -250,6 +307,15 @@ void Jukebox::jump(int direction) {
     }
 }
 
+void Jukebox::jump_page(int direction) {
+    if (rows_.empty()) {
+        return;
+    }
+    focus_ = Focus::kTracks;
+    cursor_ = direction > 0 ? std::min(cursor_ + kJukeboxRows, rows_.size() - 1u)
+                            : cursor_ - std::min(cursor_, kJukeboxRows);
+}
+
 void Jukebox::enter(const JukeboxOptions& options, std::size_t row) {
     const Row entered = rows_[row];
     if (entered.type == Row::Type::kLetter) {
@@ -270,7 +336,7 @@ void Jukebox::enter(const JukeboxOptions& options, std::size_t row) {
 
 bool Jukebox::leave_folder(const JukeboxOptions& options) {
     if (rows_.empty() || rows_.front().type != Row::Type::kUp) {
-        return false;
+        return false; // this is the top
     }
     if (const char letter = std::exchange(letter_, char{}); letter != 0) {
         list(options);
@@ -350,8 +416,11 @@ void Jukebox::adjust(JukeboxOptions& options, int direction) {
         find(options, "");
         break;
     case Focus::kTracks:
-        if (direction > 0 && cursor_ < rows_.size() && rows_[cursor_].count > 0u) {
+        if (direction > 0 && cursor_ < rows_.size()
+            && (rows_[cursor_].count > 0u || picking_ != Picking::kNo)) {
             play(options, cursor_);
+        } else if (picking_ != Picking::kNo) {
+            stop();
         } else {
             skip(options, direction);
         }
@@ -448,7 +517,8 @@ void Jukebox::play(const JukeboxOptions& options, std::size_t row) {
     const Row chosen = rows_[row];
     if (chosen.type == Row::Type::kTrack) {
         queue_list();
-    } else if (chosen.type == Row::Type::kUp) {
+    } else if (chosen.type == Row::Type::kUp || chosen.type == Row::Type::kOriginal
+               || chosen.type == Row::Type::kAnyFavorite) {
         return;
     } else if (chosen.type == Row::Type::kLetter) {
         queue_.clear();
@@ -460,9 +530,10 @@ void Jukebox::play(const JukeboxOptions& options, std::size_t row) {
     } else {
         queue_.clear();
         const std::string folder = chosen.type == Row::Type::kFolder
-            ? folder_ + row_name(chosen) + "/" : std::string();
-        const std::size_t end = chosen.type == Row::Type::kFolder ? file_count()
-                                                                  : file_count() + kTrackCount;
+            ? folder_ + row_name(chosen) + "/"
+            : chosen.type == Row::Type::kAnyFile ? folder_ : std::string();
+        const std::size_t end = chosen.type == Row::Type::kGameFolder
+            ? file_count() + kTrackCount : file_count();
         for (std::size_t id = chosen.id; id < end; ++id) {
             if (id < file_count() && !starts_with(files_->files[id], folder)) {
                 break;

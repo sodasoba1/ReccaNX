@@ -14,6 +14,8 @@ endif()
 add_library(recca_port
     ${RECCA_GAME_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/runtime/game_code.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/runtime/game_info.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/runtime/game_names.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/runtime/dispatch.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/runtime/machine.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/runtime/trap.cpp
@@ -45,6 +47,8 @@ add_library(recca_port
     ${CMAKE_CURRENT_SOURCE_DIR}/platform/options.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/platform/overlay.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/platform/boot.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/platform/game_state.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/platform/hitboxes.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/platform/canvas.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/platform/background_writer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/platform/logger.cpp

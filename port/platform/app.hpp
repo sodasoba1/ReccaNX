@@ -56,6 +56,9 @@ struct AppOptions {
     std::function<void()> before_drawing;
     // More about a late frame, for the log.
     std::function<std::string()> driver_report;
+    // Shakes the controllers until the next call, 0..1 for the heavy and the light motor.
+    // Returns a line for the log, or nothing.  Without this SDL does it.
+    std::function<std::string(float heavy, float light)> vibrate;
     // Lets the user type a text and returns whether they finished; text has the old one.
     // Without this the jukebox has no search.
     std::function<bool(std::string& text)> ask_text;

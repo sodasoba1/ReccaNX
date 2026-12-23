@@ -31,10 +31,29 @@ constexpr Place without_status_line(Place place) {
 enum class Join { kNo, kBeside, kBelow, kCount };
 
 enum class OverlaySize { kTiny, kSmall, kMedium, kLarge, kHuge, kCount };
-enum class BoxStyle { kSolid, kClear, kNone, kCount };
+enum class BoxStyle { kSolid, kClear, kNone, kOpaque, kCount };
+enum class BoxShape { kPill, kRounded, kSquare, kCut, kCount };
+
+constexpr int kFrameMax = 5;   // half layout units
+constexpr int kOutlineMax = 3;
+
+// How the boxes and their text look.  A color is 0 for the one of the theme, or one more
+// than its number in kOverlayColors.
+struct OverlayLook {
+    BoxStyle boxes = BoxStyle::kSolid;
+    BoxShape shape = BoxShape::kPill;
+    int frame = 2;   // thickness, 0..kFrameMax
+    int outline = 0; // around the letters, 0..kOutlineMax
+    int text_color = 0;
+    int name_color = 0;
+    int box_color = 0;
+    int frame_color = 0; // also of the marks
+
+    Theme colors(Theme theme) const;
+};
 
 enum class OverlayPart {
-    kFps, kMusic, kScore, kHighScore, kLives, kEnergy, kSpeed, kTime, kButtons, kCount
+    kFps, kMusic, kScore, kHighScore, kLives, kEnergy, kSpeed, kTime, kButtons, kBoss, kCount
 };
 constexpr std::size_t kOverlayParts = static_cast<std::size_t>(OverlayPart::kCount);
 
@@ -42,8 +61,12 @@ struct OverlayItem {
     OverlayPart part = OverlayPart::kFps;
     Place place = Place::kOff;
     Join joined = Join::kNo;
-    int x = 0;           // moved by this much from there, in layout units; the
-    int y = 0;           //   first part of a box moves all of it
+    // The user put the box here.  It stays there whatever the others do; x and y are the
+    // distance, in layout units, from the edge or middle of the screen that place names.
+    // The first part of a box decides for all of it.
+    bool pinned = false;
+    int x = 0;
+    int y = 0;
     int size = 0;        // 0 = like the others, then an OverlaySize plus one
 };
 
@@ -69,18 +92,28 @@ public:
     // Put the whole box of a part into the box of another one, behind all that is there.
     void join(OverlayPart part, OverlayPart to, Join how);
 
+    // Another place for a part.  The first one of a box takes the box along; any other
+    // one, or a part that is turned off, leaves it.
+    void set_place(OverlayPart part, Place place);
+
+    // Put the whole box of a part exactly here on the screen.
+    void pin(OverlayPart part, const Area& box, const Area& screen);
+
     // The last part of the box that this one is in.
     OverlayPart last(OverlayPart part) const;
 
-    // For the settings file: "score3 high_score3+ time1x12y-8s2 fps0 ...", with the
-    // place, a plus for parts joined beside the one before or a slash below it, how far
-    // it was moved and its size.  Unknown words are ignored.
+    // For the settings file: "score3 high_score3+ time1h12v8s2 fps0 ...", with the
+    // place, a plus for parts joined beside the one before or a slash below it, where it
+    // is pinned and its size.  Unknown words are ignored.
     std::string to_text() const;
     void from_text(const std::string& text);
 
     bool operator==(const OverlayLayout& other) const { return to_text() == other.to_text(); }
 
 private:
+    // Behind everything that is at this place.
+    void move_box(OverlayPart first, Place place);
+
     std::array<OverlayItem, kOverlayParts> items_;
 };
 
@@ -95,7 +128,7 @@ constexpr NamedLayout kLayouts[] = {
     {"TOP LINE", "score1 high_score1+ time2 lives3 energy3+ speed3"},
     {"BOTTOM LINE", "speed5 energy5+ lives5+ score5 high_score5+ time5+"},
     {"STATUS LINE", "score7 high_score7/ energy8 time8/ lives9 speed9/"},
-    {"EVERYTHING", "score1 high_score1 time1 fps3 music3 buttons4 speed6 energy6 lives6"},
+    {"EVERYTHING", "score1 high_score1 time1 boss2 fps3 music3 buttons4 speed6 energy6 lives6"},
 };
 constexpr int kLayoutCount = static_cast<int>(sizeof(kLayouts) / sizeof(kLayouts[0]));
 
@@ -112,12 +145,14 @@ struct Pill {
     bool arrows = false;  // marks as arrowheads, otherwise slanted bars
     bool glows = false;   // for a moment when the value changes
     bool note = false;    // a music note instead of the label
+    float level = -1.0f;  // a bar that is filled this far, 0..1, below 0 for none
     int buttons = -1;     // draw a controller with these buttons pressed, -1 for none
-    float x = 0.0f;       // like OverlayItem
+    bool pinned = false;  // like OverlayItem
+    float x = 0.0f;
     float y = 0.0f;
     int size = 0;
 
-    bool empty() const { return value.empty() && marks < 0 && buttons < 0; }
+    bool empty() const { return value.empty() && marks < 0 && buttons < 0 && level < 0.0f; }
 };
 
 // A small rounded box with one or more pills, side by side and in rows.
@@ -133,8 +168,8 @@ struct PlacedBox {
     Place place = Place::kOff;
     Font font = Font::kOverlaySmall;
     Area area;
-    float x = 0.0f; // how far it was moved, less than wanted at the edge of the screen
-    float y = 0.0f;
+    bool pinned = false;
+    std::size_t leader = 0; // the pill that starts the box, shown or not
     std::vector<PlacedPill> pills;
 };
 struct Placement {
@@ -143,8 +178,8 @@ struct Placement {
 };
 
 // Where the boxes go: along the edges of the area, stacked when they share a place.
-// Joined pills get a box of their own when there is no room beside the others.  Boxes
-// that were moved stay inside the area, but may touch others.  font is for the pills
+// Joined pills get a box of their own when there is no room beside the others.  Pinned
+// boxes keep their position and size, and the others make room for them.  font is for the pills
 // without a size of their own; all are smaller by some steps.  With keep_joined, joined
 // pills share a box as long as the screen is wide enough for it.  In the status line the
 // boxes are side by side if there is room; without an area for it, its pills go to the
@@ -153,13 +188,19 @@ Placement place_pills(const Canvas& canvas, const Area& area, Font font,
                       const std::vector<Pill>& pills, int smaller = 0, bool keep_joined = false,
                       const Area* status_line = nullptr);
 
+// The same with the boxes next to the game, which covers the area game.  Without enough
+// room there it is place_pills().
+Placement place_beside(const Canvas& canvas, const Area& area, const Area& game, Font font,
+                       const std::vector<Pill>& pills, int smaller = 0, bool keep_joined = false,
+                       const Area* status_line = nullptr);
+
 // How far each button of the controller has lit up, 0..1.
 using ButtonLights = std::array<float, kButtonCount>;
 
 // What covers the game's status line, under the boxes.
 void draw_status_panel(Canvas& canvas, const Theme& theme, const Area& area);
 
-void draw_box(Canvas& canvas, const Theme& theme, BoxStyle style,
+void draw_box(Canvas& canvas, const Theme& theme, const OverlayLook& look,
               const std::vector<Pill>& pills, const PlacedBox& box, float width, float glow,
               const std::vector<ButtonLights>& lights);
 
@@ -168,11 +209,15 @@ class OverlayView {
 public:
     // elapsed is in seconds since the last frame.  Pills are told apart by their index,
     // so use the same list of parts in every frame.
-    void draw(Canvas& canvas, const Theme& theme, OverlaySize size, BoxStyle style,
+    // With game, the boxes stay out of that area if there is room beside it.
+    void draw(Canvas& canvas, const Theme& theme, OverlaySize size, const OverlayLook& look,
               const std::vector<Pill>& pills, float elapsed, bool motion,
-              const Area* status_line);
+              const Area* status_line, const Area* game = nullptr);
     // The box that starts with this pill in the last frame, or nullptr.
     const PlacedBox* box_of(std::size_t pill) const;
+    const std::vector<PlacedBox>& boxes() const { return boxes_; }
+    // The next box in a direction, as the number of its first pill, or -1.
+    int toward(std::size_t pill, int x, int y) const;
     // The box nearest to this one, as the number of its first pill, or -1.
     int nearest(std::size_t pill) const;
     // One line in the lower middle, for as long as opacity says.
@@ -191,6 +236,22 @@ private:
     std::vector<PlacedBox> boxes_;
     std::vector<ButtonLights> lights_;
     float bottom_ = 0.0f; // height of the pills at the bottom
+};
+
+// What is left of a boss.  The game counts in the boss's own hit points; while it hides or
+// cannot be hit, the last known number stays.
+class BossHealth {
+public:
+    void update(const Machine& machine); // once per frame
+    bool fighting() const { return enemy_ >= 0; }
+    const char* name() const;
+    int points() const { return points_; }
+    float level() const { return most_ > 0 ? static_cast<float>(points_) / static_cast<float>(most_) : 1.0f; }
+
+private:
+    int enemy_ = -1; // its number in the game
+    int points_ = 0;
+    int most_ = 0;
 };
 
 // The score as the status line shows it, or an empty string before the first game.

@@ -27,6 +27,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -37,8 +39,6 @@ using Bytes = std::vector<std::uint8_t>;
 
 constexpr std::size_t kHeaderSize = 16;
 constexpr std::size_t kPayloadSize = 0x40000; // 128 KiB program, 128 KiB graphics
-constexpr const char* kPayloadHash =
-    "86174a611f526c54e1b08fc102d0867e9f8d3edb564dfad845a12414216459ea";
 // NES 2.0 header of the dump that the port looks for: mapper 4, 128 + 128 KiB.  Dumps
 // with another header but the same contents get this one.
 constexpr std::uint8_t kHeader[kHeaderSize] = {
@@ -92,28 +92,42 @@ bool is_nes_file(const fs::path& path) {
     return extension == ".nes";
 }
 
+// The game that a list of addresses is for, as the SHA-256 of its contents.
+std::string supported_hash(const std::string& addresses) {
+    std::istringstream words(addresses.substr(std::min(addresses.find("\nrom "), addresses.size())));
+    std::string kind;
+    std::string value;
+    words >> kind >> value;
+    if (kind != "rom" || value.size() != 64u) {
+        fail("The list of addresses does not say which ROM it is for.");
+    }
+    return value;
+}
+
 // The contents without the header; empty if this is not the supported game.
-Bytes payload_of(const Bytes& file) {
+Bytes payload_of(const Bytes& file, const std::string& supported) {
     if (file.size() != kHeaderSize + kPayloadSize || std::memcmp(file.data(), "NES\x1A", 4) != 0) {
         return {};
     }
     Bytes payload(file.begin() + kHeaderSize, file.end());
-    return hash(payload) == kPayloadHash ? payload : Bytes{};
+    return hash(payload) == supported ? payload : Bytes{};
 }
 
-Bytes load_rom(const fs::path& chosen, const fs::path& kit) {
+Bytes load_rom(const fs::path& chosen, const fs::path& kit, const std::string& supported) {
     if (!chosen.empty()) {
-        const Bytes payload = payload_of(read_file(chosen));
+        const Bytes payload = payload_of(read_file(chosen), supported);
         if (payload.empty()) {
             fail(shown(chosen.filename()) + " is not the supported version of the game.\n"
                  "The kit needs a clean dump of the Japanese Famicom cartridge, 262,160 bytes,\n"
-                 "not zipped, not patched and not translated.");
+                 "not zipped, not patched and not translated.  A changed game built from the\n"
+                 "disassembly needs its own list of addresses: put it next to the ROM as\n"
+                 + shown(chosen.stem()) + ".addresses.txt");
         }
         return payload;
     }
     for (const fs::directory_entry& entry : fs::directory_iterator(kit)) {
         if (entry.is_regular_file() && is_nes_file(entry.path())) {
-            const Bytes payload = payload_of(read_file(entry.path()));
+            const Bytes payload = payload_of(read_file(entry.path()), supported);
             if (!payload.empty()) {
                 std::printf("Found %s\n", shown(entry.path().filename()).c_str());
                 return payload;
@@ -237,6 +251,8 @@ struct Base {
     std::string hash;
     unsigned long area = 0; // address, which is also the place in the file
     unsigned long area_size = 0;
+    unsigned long text = 0; // the same for what the port has to know about the game
+    unsigned long text_size = 0;
     std::string symbols;    // for the linker script
 };
 
@@ -249,13 +265,16 @@ Base read_base_info(const fs::path& path) {
             lines >> base.hash;
         } else if (name == "area") {
             lines >> std::hex >> base.area >> base.area_size;
+        } else if (name == "text") {
+            lines >> std::hex >> base.text >> base.text_size;
         } else if (name == "symbol") {
             std::string address;
             lines >> name >> address;
             base.symbols += name + " = 0x" + address + ";\n";
         }
     }
-    if (base.hash.empty() || base.area == 0 || base.area_size == 0) {
+    if (base.hash.empty() || base.area == 0 || base.area_size == 0
+        || base.text == 0 || base.text_size == 0) {
         fail("files/recca_base.txt is damaged.  Unpack the kit again.");
     }
     return base;
@@ -430,6 +449,7 @@ struct WorkFolder {
 struct Options {
     fs::path kit;
     fs::path rom;
+    fs::path addresses; // instead of the kit's own
     fs::path output;
     fs::path source; // --source: only write the C++ files here
     fs::path clang;
@@ -437,13 +457,46 @@ struct Options {
     bool wait = true;
 };
 
+// The kit's own list, or the one that belongs to a changed game.
+fs::path address_list(const Options& options) {
+    if (!options.addresses.empty()) {
+        return options.addresses;
+    }
+    fs::path beside = options.rom;
+    beside.replace_extension(".addresses.txt");
+    if (!options.rom.empty() && fs::exists(beside)) {
+        std::printf("Using %s\n", shown(beside.filename()).c_str());
+        return beside;
+    }
+    return options.kit / "files" / "addresses.txt";
+}
+
+// The port reads the lines about the game itself, for example where the bosses are.
+void put_text(Bytes& nro, const Base& base, const std::string& addresses) {
+    std::istringstream lines(addresses);
+    std::string line;
+    std::string text;
+    while (std::getline(lines, line)) {
+        if (line.rfind("rom ", 0) == 0 || line.rfind("info ", 0) == 0) {
+            text += line + "\n";
+        }
+    }
+    if (text.size() >= base.text_size || base.text + base.text_size > nro.size()) {
+        fail("The list of addresses is too long.");
+    }
+    const auto start = nro.begin() + static_cast<std::ptrdiff_t>(base.text);
+    std::fill(start, start + static_cast<std::ptrdiff_t>(base.text_size), std::uint8_t{0});
+    std::copy(text.begin(), text.end(), start);
+}
+
 void make(const Options& options) {
     const fs::path files = options.kit / "files";
-    const Bytes payload = load_rom(options.rom, options.kit);
+    const std::string addresses = read_text(address_list(options));
+    const Bytes payload = load_rom(options.rom, options.kit, supported_hash(addresses));
     std::printf("[1/4] The ROM is right.\n[2/4] Translating the game to C++ ...\n");
     const Bytes prg(payload.begin(), payload.begin() + kit::kPrgSize);
     const std::vector<kit::SourceFile> sources =
-        kit::generate(prg, read_text(files / "addresses.txt"));
+        kit::generate(prg, addresses);
     int instructions = 0;
     for (const kit::SourceFile& source : sources) {
         instructions += source.instructions;
@@ -472,6 +525,7 @@ void make(const Options& options) {
         fail("The compiled game does not fit: " + std::to_string(code.size()) + " bytes");
     }
     std::copy(code.begin(), code.end(), nro.begin() + static_cast<std::ptrdiff_t>(base.area));
+    put_text(nro, base, addresses);
     const fs::path icon_path = options.kit / "icon.jpg";
     if (fs::exists(icon_path)) {
         const Bytes icon = read_file(icon_path);
@@ -498,6 +552,7 @@ int start(const fs::path& self, const std::vector<fs::path>& arguments) {
     Options options;
     options.kit = fs::absolute(self).parent_path();
     std::map<std::string, fs::path*> places = {{"--kit", &options.kit},
+                                               {"--addresses", &options.addresses},
                                                {"--output", &options.output},
                                                {"--source", &options.source},
                                                {"--clang", &options.clang},
@@ -542,7 +597,21 @@ int wmain(int argc, wchar_t** argv) {
     return start(self, std::vector<fs::path>(argv + std::min(argc, 1), argv + argc));
 }
 #else
+// Where this program is; argv[0] does not say it when it was found through PATH.
+fs::path own_path(const char* called) {
+    std::error_code error;
+#ifdef __APPLE__
+    char path[4096];
+    std::uint32_t size = sizeof(path);
+    const fs::path self = _NSGetExecutablePath(path, &size) == 0 ? path : called;
+    const fs::path found = fs::canonical(self, error);
+#else
+    const fs::path found = fs::read_symlink("/proc/self/exe", error);
+#endif
+    return error ? fs::path(called) : found;
+}
+
 int main(int argc, char** argv) {
-    return start(argv[0], std::vector<fs::path>(argv + std::min(argc, 1), argv + argc));
+    return start(own_path(argv[0]), std::vector<fs::path>(argv + std::min(argc, 1), argv + argc));
 }
 #endif
