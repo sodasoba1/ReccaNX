@@ -4,11 +4,16 @@
   "wikidata": "Q4048088",
   "system": "NES",
   "type": "recomp",
+  "project": "Recca NX",
   "status": "released",
   "targets": ["Switch"],
   "approach": "Build-your-own kit: static recompilation to C++ from the player's own copy of the game, on their computer",
   "original": {
     "region": "Japan"
   },
+  "maintainers": [
+    { "name": "sodasoba1", "link": "https://github.com/sodasoba1" }
+  ],
+  "help": ["Testing the macOS kits on a Mac"],
   "notes": "The game runs on Nintendo Switch. The release is five build-your-own kits, not a ready-made game: Windows x64, Linux x64, Linux ARM64, macOS Apple chip and macOS Intel (macOS kits not tested on a Mac yet). Each one builds the Switch program (.nro) from your own copy of the game. No game code is included."
 }
