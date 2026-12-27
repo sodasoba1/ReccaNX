@@ -1,0 +1,14 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Summer Carnival '92: Recca",
+  "wikidata": "Q4048088",
+  "system": "NES",
+  "type": "recomp",
+  "status": "released",
+  "targets": ["Switch"],
+  "approach": "Build-your-own kit: static recompilation to C++ from the player's own ROM, on their computer",
+  "original": {
+    "region": "Japan"
+  },
+  "notes": "The game runs on Nintendo Switch. The release is five build-your-own kits, not a ready-made game: Windows x64, Linux x64, Linux ARM64, macOS Apple chip and macOS Intel (macOS kits not tested on a Mac yet). Each one builds the Switch program (.nro) from your own ROM. No ROM or game code is included."
+}
