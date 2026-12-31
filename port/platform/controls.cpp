@@ -174,6 +174,9 @@ UiKey Controls::key_event(const SDL_KeyboardEvent& event) {
     if (button >= 0) {
         keys_.set(static_cast<Button>(button), down);
     }
+    if (key == SDLK_r) {
+        rewind_key_ = down;
+    }
     if (!down) {
         return UiKey::kNone;
     }
@@ -204,6 +207,8 @@ UiKey Controls::key_event(const SDL_KeyboardEvent& event) {
         return menu_open_ ? UiKey::kPageUp : UiKey::kPreviousMusic;
     case SDLK_PAGEDOWN:
         return menu_open_ ? UiKey::kPageDown : UiKey::kNextMusic;
+    case SDLK_t:
+        return menu_open_ ? UiKey::kNone : UiKey::kRetry;
     case SDLK_q:
         return (event.keysym.mod & KMOD_CTRL) != 0 ? UiKey::kQuit : UiKey::kNone;
     default:
@@ -268,6 +273,9 @@ UiKey Controls::button_event(PadButton button, bool down) {
     if (!menu_open_ && map_[static_cast<unsigned>(button)] == PadAction::kNextMusic) {
         return UiKey::kNextMusic;
     }
+    if (!menu_open_ && map_[static_cast<unsigned>(button)] == PadAction::kRetry) {
+        return UiKey::kRetry;
+    }
     // Two of them together, like L and R, count once.
     return opens_menu(static_cast<unsigned>(button)) && !menu_held ? UiKey::kMenu : UiKey::kNone;
 }
@@ -319,6 +327,15 @@ u8 Controls::game_buttons(const Settings& settings) {
     return static_cast<u8>(mask & ~blocked_);
 }
 
+bool Controls::rewinding() const {
+    bool held = rewind_key_;
+    for (unsigned index = 0; index < kPadButtonCount; ++index) {
+        held = held || (map_[index] == PadAction::kRewind
+                        && (pad_buttons_ & pad_bit(static_cast<PadButton>(index))) != 0u);
+    }
+    return held;
+}
+
 void Controls::ignore_held() {
     blocked_ = 0xFFu; // game_buttons() narrows this to what is still held
 }
@@ -368,6 +385,22 @@ void Controls::direction(float& x, float& y) const {
         x *= strength;
         y *= strength;
     }
+}
+
+bool Controls::stick(float& x, float& y) const {
+    constexpr float kFull = 32767.0f;
+    constexpr float kRests = 0.18f;
+    x = static_cast<float>(stick_x_) / kFull;
+    y = static_cast<float>(stick_y_) / kFull;
+    const float far = std::hypot(x, y);
+    if (turn_ != Turn::kOff || far < kRests || (held(false) & kDirections) != 0u) {
+        x = y = 0.0f;
+        return false;
+    }
+    const float strength = std::min((far - kRests) / (1.0f - kRests), 1.0f);
+    x *= strength / far;
+    y *= strength / far;
+    return true;
 }
 
 void Controls::rumble(float heavy, float light) {

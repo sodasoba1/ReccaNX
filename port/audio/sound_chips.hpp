@@ -37,7 +37,6 @@ enum SoundChipBit : unsigned {
     kChipSunsoft5B = 0x20u,
 };
 
-// The VRC7 is missing, so its channels stay silent.
 std::vector<std::unique_ptr<SoundChip>> make_sound_chips(unsigned bits);
 
 } // namespace recca

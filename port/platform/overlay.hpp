@@ -33,6 +33,17 @@ enum class Join { kNo, kBeside, kBelow, kCount };
 enum class OverlaySize { kTiny, kSmall, kMedium, kLarge, kHuge, kCount };
 enum class BoxStyle { kSolid, kClear, kNone, kOpaque, kCount };
 enum class BoxShape { kPill, kRounded, kSquare, kCut, kCount };
+// The line around a box.  Most have two colors.  Saved by number.
+enum class FrameStyle {
+    kFade, kGradient, kDown, kSolid, kDouble, kDashes, kCorners, kNeon, kFlow, kLight, kCount
+};
+const char* frame_style_name(FrameStyle style);
+
+// How a message comes and goes.  Saved by number.
+enum class MessageMotion { kNone, kFade, kSlide, kPop, kBounce, kUnroll, kFlip, kType, kGlitch, kCount };
+const char* message_motion_name(MessageMotion motion);
+// How long that takes.
+float message_motion_seconds(MessageMotion motion, const std::string& text);
 
 constexpr int kFrameMax = 5;   // half layout units
 constexpr int kOutlineMax = 3;
@@ -48,12 +59,16 @@ struct OverlayLook {
     int name_color = 0;
     int box_color = 0;
     int frame_color = 0; // also of the marks
+    int frame_color_2 = 0;
+    FrameStyle frame_style = FrameStyle::kFade;
 
     Theme colors(Theme theme) const;
 };
 
 enum class OverlayPart {
-    kFps, kMusic, kScore, kHighScore, kLives, kEnergy, kSpeed, kTime, kButtons, kBoss, kCount
+    kFps, kMusic, kScore, kHighScore, kLives, kEnergy, kSpeed, kTime, kButtons, kBoss,
+    kMessage, // for a moment only, in a box of its own that no other part joins
+    kCount
 };
 constexpr std::size_t kOverlayParts = static_cast<std::size_t>(OverlayPart::kCount);
 
@@ -91,6 +106,12 @@ public:
 
     // Put the whole box of a part into the box of another one, behind all that is there.
     void join(OverlayPart part, OverlayPart to, Join how);
+    // The same, or in front of it.  Either way the box stays where the other one is.
+    void attach(OverlayPart part, OverlayPart to, Join how, bool in_front);
+    // Take the last part out of a box with several.
+    void take_out(OverlayPart part);
+    // In one box with the part before it, or out of it.
+    void set_joined(OverlayPart part, Join how);
 
     // Another place for a part.  The first one of a box takes the box along; any other
     // one, or a part that is turned off, leaves it.
@@ -108,7 +129,8 @@ public:
     std::string to_text() const;
     void from_text(const std::string& text);
 
-    bool operator==(const OverlayLayout& other) const { return to_text() == other.to_text(); }
+    // Without the message, which is not a part of the presets.
+    bool operator==(const OverlayLayout& other) const;
 
 private:
     // Behind everything that is at this place.
@@ -151,9 +173,15 @@ struct Pill {
     float x = 0.0f;
     float y = 0.0f;
     int size = 0;
+    float most = 0.0f;    // the most that is seen of the value, in letters, 0 = any
+    bool scrolls = false; // a value that is longer moves through its place
+    bool message = false;
+    int id = -1;          // stays the same when the order changes
 
     bool empty() const { return value.empty() && marks < 0 && buttons < 0 && level < 0.0f; }
 };
+
+Font overlay_font(OverlaySize size);
 
 // A small rounded box with one or more pills, side by side and in rows.
 struct PlacedPill {
@@ -163,6 +191,8 @@ struct PlacedPill {
     float x = 0.0f;        // of its content, from the left of the box
     float middle = 0.0f;   // of its row, from the top of the box
     std::string value;     // shortened if there is no room
+    float window = 0.0f;   // for one that scrolls: what is seen of it, otherwise 0
+    float scrolled = 0.0f;
 };
 struct PlacedBox {
     Place place = Place::kOff;
@@ -186,7 +216,8 @@ struct Placement {
 // bottom.
 Placement place_pills(const Canvas& canvas, const Area& area, Font font,
                       const std::vector<Pill>& pills, int smaller = 0, bool keep_joined = false,
-                      const Area* status_line = nullptr);
+                      const Area* status_line = nullptr,
+                      const std::vector<Area>& taken = {});
 
 // The same with the boxes next to the game, which covers the area game.  Without enough
 // room there it is place_pills().
@@ -194,35 +225,74 @@ Placement place_beside(const Canvas& canvas, const Area& area, const Area& game,
                        const std::vector<Pill>& pills, int smaller = 0, bool keep_joined = false,
                        const Area* status_line = nullptr);
 
+// When the boxes do not fit, all without a pin get smaller by some steps.  After the last one
+// the smallest text is not enough either, and joined parts get boxes of their own.  Never the
+// other way around: a part that leaves its box must not become larger.
+constexpr int kOverlaySteps = static_cast<int>(OverlaySize::kCount) + 1;
+Placement place_overlay(const Canvas& canvas, OverlaySize size, const std::vector<Pill>& pills,
+                        const Area* status_line, const Area* game, int step);
+// The first step, from a given one on, at which they fit.
+int fitting_step(const Canvas& canvas, OverlaySize size, const std::vector<Pill>& pills,
+                 const Area* status_line, const Area* game, int from = 0);
+
+// The step for all that these parts can show.  samples: something in each of them.  With it the
+// boxes keep their size when a boss comes, and are as large in the menu as in the game.
+int steady_step(const Canvas& canvas, OverlaySize size, std::vector<Pill> samples,
+                const Area* status_line, const Area* game);
+
 // How far each button of the controller has lit up, 0..1.
 using ButtonLights = std::array<float, kButtonCount>;
 
-// What covers the game's status line, under the boxes.
-void draw_status_panel(Canvas& canvas, const Theme& theme, const Area& area);
+// What covers the game's status line, under the boxes: black like the game around it.
+void draw_status_panel(Canvas& canvas, const Area& area);
+// While the overlay is changed: what is not the game, and what covers its status line.
+void draw_edit_areas(Canvas& canvas, const Theme& theme, const Area& screen, const Area& game,
+                     const Area* status_line);
+
+// A message on its way in, at rest or on its way out.
+struct Toast {
+    float amount = 1.0f; // 0..1, how much of it is there
+    bool leaving = false;
+    MessageMotion motion = MessageMotion::kNone;
+    float age = 0.0f;    // seconds
+};
 
 void draw_box(Canvas& canvas, const Theme& theme, const OverlayLook& look,
               const std::vector<Pill>& pills, const PlacedBox& box, float width, float glow,
-              const std::vector<ButtonLights>& lights);
+              const std::vector<ButtonLights>& lights, float time = 0.0f);
+
+// A box as it is on the screen, moved into the middle of another space.  If it does not fit
+// there, only the pill with this id, or the first one, as large as in the box.
+PlacedBox real_size_box(const Canvas& canvas, const Area& space, const std::vector<Pill>& pills,
+                        const PlacedBox& box, int id);
+
+// The next area to one of them in a direction, as a number, or -1.
+int area_toward(const std::vector<Area>& areas, std::size_t number, int x, int y);
 
 // Draws the pills, and lets them fade in, change width and glow over time.
 class OverlayView {
 public:
     // elapsed is in seconds since the last frame.  Pills are told apart by their index,
     // so use the same list of parts in every frame.
-    // With game, the boxes stay out of that area if there is room beside it.
+    // With game, the boxes stay out of that area if there is room beside it.  step: at least
+    // so much smaller, see fitting_step().
     void draw(Canvas& canvas, const Theme& theme, OverlaySize size, const OverlayLook& look,
               const std::vector<Pill>& pills, float elapsed, bool motion,
-              const Area* status_line, const Area* game = nullptr);
+              const Area* status_line, const Area* game = nullptr, const Toast& toast = {},
+              int step = 0);
+    // Only the message, over a menu.
+    void draw_message(Canvas& canvas, const Theme& theme, OverlaySize size, const OverlayLook& look,
+                      const std::vector<Pill>& pills, const Toast& toast);
     // The box that starts with this pill in the last frame, or nullptr.
     const PlacedBox* box_of(std::size_t pill) const;
+    // By the id of a pill, also after the order of the parts has changed since then.
+    const PlacedBox* box_of_id(int id) const;
+    // The box that has this pill anywhere in it.
+    const PlacedBox* box_with(int id) const;
+    int id_of(std::size_t pill) const { return pill < ids_.size() ? ids_[pill] : -1; }
     const std::vector<PlacedBox>& boxes() const { return boxes_; }
     // The next box in a direction, as the number of its first pill, or -1.
     int toward(std::size_t pill, int x, int y) const;
-    // The box nearest to this one, as the number of its first pill, or -1.
-    int nearest(std::size_t pill) const;
-    // One line in the lower middle, for as long as opacity says.
-    void draw_message(Canvas& canvas, const Theme& theme, const std::string& message,
-                      float opacity) const;
 
 private:
     struct State {
@@ -231,12 +301,22 @@ private:
         float opacity = 0.0f;
         float width = 0.0f;
         float glow = 0.0f; // 1 right after a change, then down to 0
+        float scroll = 0.0f; // seconds
     };
     std::vector<State> states_;
+    std::vector<int> ids_; // of the pills that were drawn
     std::vector<PlacedBox> boxes_;
     std::vector<ButtonLights> lights_;
-    float bottom_ = 0.0f; // height of the pills at the bottom
+    float time_ = 0.0f; // for frames that move
+
+    void keep_states(const std::vector<Pill>& pills);
+    void draw_message_around(Canvas& canvas, const Theme& theme, OverlaySize size,
+                             const OverlayLook& look, const std::vector<Pill>& pills,
+                             const Toast& toast, const std::vector<Area>& taken);
 };
+
+// The parts that are shown keep the size that their text has now, as if it had been chosen.
+void keep_sizes(OverlayLayout& layout, const OverlayView& view, OverlaySize usual);
 
 // What is left of a boss.  The game counts in the boss's own hit points; while it hides or
 // cannot be hit, the last known number stays.

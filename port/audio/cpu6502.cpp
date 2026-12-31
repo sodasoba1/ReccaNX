@@ -110,8 +110,24 @@ void Cpu6502::alu(unsigned operation, u8 value) {
     }
 }
 
+void Cpu6502::set_registers(const Registers& from) {
+    a = from.a;
+    x = from.x;
+    y = from.y;
+    s = from.s;
+    pc = from.pc;
+    set_flags(from.flags);
+}
+
+u16 Cpu6502::indexed(u16 base, u8 index) {
+    const auto addr = static_cast<u16>(base + index);
+    crossed_ = ((base ^ addr) & 0xFF00u) != 0u ? 1u : 0u;
+    return addr;
+}
+
 // index_y: the instructions that work on X use Y as their index.
 u16 Cpu6502::operand_address(unsigned mode, bool index_y) {
+    crossed_ = 0;
     switch (mode) {
     case kIndexedIndirect:
         return read16_zero_page(static_cast<u8>(fetch() + x));
@@ -122,13 +138,13 @@ u16 Cpu6502::operand_address(unsigned mode, bool index_y) {
     case kAbsolute:
         return fetch16();
     case kIndirectIndexed:
-        return static_cast<u16>(read16_zero_page(fetch()) + y);
+        return indexed(read16_zero_page(fetch()), y);
     case kZeroPageX:
         return static_cast<u8>(fetch() + (index_y ? y : x));
     case kAbsoluteY:
-        return static_cast<u16>(fetch16() + y);
+        return indexed(fetch16(), y);
     default:
-        return static_cast<u16>(fetch16() + (index_y ? y : x));
+        return indexed(fetch16(), index_y ? y : x);
     }
 }
 
@@ -137,8 +153,10 @@ unsigned Cpu6502::branch(bool taken) {
     if (!taken) {
         return 2;
     }
-    pc = static_cast<u16>(pc + offset - (offset >= 0x80u ? 0x100u : 0u));
-    return 3;
+    const auto target = static_cast<u16>(pc + offset - (offset >= 0x80u ? 0x100u : 0u));
+    const bool crossed = ((pc ^ target) & 0xFF00u) != 0u;
+    pc = target;
+    return crossed ? 4 : 3;
 }
 
 void Cpu6502::call(u16 addr, u16 return_to) {
@@ -237,7 +255,7 @@ unsigned Cpu6502::step() {
             return kWriteCycles[mode];
         }
         alu(operation, bus_.read(addr));
-        return kReadCycles[mode];
+        return kReadCycles[mode] + crossed_;
     }
 
     const unsigned short_mode = mode == kIndexedIndirect ? unsigned{kImmediate} : mode;
@@ -257,7 +275,7 @@ unsigned Cpu6502::step() {
         } else if (!indexed) { // otherwise a NOP that reads
             compare(operation == 6u ? y : x, value);
         }
-        return kReadCycles[short_mode];
+        return kReadCycles[short_mode] + crossed_;
     }
 
     if (group == 2u) {
@@ -276,7 +294,7 @@ unsigned Cpu6502::step() {
         const u16 addr = operand_address(short_mode, on_x);
         if (operation == 5u) {
             x = set_nz(bus_.read(addr));
-            return kReadCycles[short_mode];
+            return kReadCycles[short_mode] + crossed_;
         }
         if (short_mode == kImmediate) {
             return 2; // NOP with an operand
@@ -303,7 +321,7 @@ unsigned Cpu6502::step() {
         }
         if (operation == 5u) {
             a = x = set_nz(bus_.read(addr));
-            return kReadCycles[mode];
+            return kReadCycles[mode] + crossed_;
         }
         const u8 value = shift(operation, bus_.read(addr));
         bus_.write(addr, value);
@@ -316,7 +334,7 @@ unsigned Cpu6502::step() {
     }
     if (group == 0u && opcode != 0x00u) { // undocumented NOPs that read
         (void)operand_address(short_mode, false);
-        return kReadCycles[short_mode];
+        return kReadCycles[short_mode] + crossed_;
     }
     pc = start;
     return 0; // BRK, or an unstable instruction

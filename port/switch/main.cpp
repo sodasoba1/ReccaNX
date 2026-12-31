@@ -3,6 +3,7 @@
 // data, settings and log next to the NRO, built-in picker when no ROM is found),
 // assigns the helper threads to CPU cores, follows the screen and writes a
 // crash report to the log folder.
+#include "console.hpp"
 #include "driver_report.hpp"
 #include "vibration.hpp"
 #include "platform/app.hpp"
@@ -18,29 +19,10 @@
 namespace {
 
 using recca::platform::HelperThread;
+using namespace recca::switch_port;
 
 // Fixed buffer: the crash handler must not allocate.
 char crash_path[512] = "sdmc:/recca_crash.log";
-
-// Returns the NRO folder without a trailing slash ("sdmc:/switch"), or
-// "sdmc:/" for the card root and when argv[0] has no usable device path.
-std::string nro_directory(const char* argv0) {
-    const std::string root = "sdmc:/";
-    if (argv0 == nullptr || *argv0 == '\0') {
-        return root;
-    }
-    std::string path = argv0;
-    if (path[0] == '/') {
-        path = "sdmc:" + path;
-    } else if (path.rfind("sdmc:/", 0) != 0) {
-        return root;
-    }
-    const std::size_t slash = path.find_last_of('/');
-    if (slash + 1u <= root.size()) {
-        return root;
-    }
-    return path.substr(0, slash);
-}
 
 // The game stays on core 0.  The picture and the sound get the two other cores that
 // applications may use; the fourth belongs to the system.  Everything runs at the
@@ -48,12 +30,7 @@ std::string nro_directory(const char* argv0) {
 int choose_core(HelperThread thread) {
     const int core =
         thread == HelperThread::kPicture || thread == HelperThread::kPreviews ? 1 : 2;
-    u64 allowed = 0;
-    if (R_SUCCEEDED(svcGetInfo(&allowed, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0))
-        && (allowed & (1ull << core)) != 0u) {
-        svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
-        svcSleepThread(0); // yield, so that the move happens now
-    }
+    move_to_core(core);
     // New threads start with the lowest priority, and SDL leaves its sound thread
     // there, on the game's core: whenever it waited too long the sound broke off.
     constexpr int kLikeTheGame = 0x2C;
@@ -97,33 +74,6 @@ private:
     bool service_ = false;
     bool ready_ = false;
 };
-
-// As many pixels as the screen has.  SDL changes the size of the window when the console
-// is put into the dock or taken out.
-void screen_size(int& width, int& height) {
-    const bool handheld = appletGetOperationMode() == AppletOperationMode_Handheld;
-    width = handheld ? 1280 : 1920;
-    height = handheld ? 720 : 1080;
-}
-
-// The system's keyboard, over the game.
-bool ask_text(std::string& text) {
-    SwkbdConfig keyboard;
-    if (R_FAILED(swkbdCreate(&keyboard, 0))) {
-        return false;
-    }
-    swkbdConfigMakePresetDefault(&keyboard);
-    swkbdConfigSetGuideText(&keyboard, "Part of a name");
-    swkbdConfigSetInitialText(&keyboard, text.c_str());
-    swkbdConfigSetStringLenMax(&keyboard, 40);
-    char typed[40 * 4 + 1] = ""; // UTF-8
-    const bool done = R_SUCCEEDED(swkbdShow(&keyboard, typed, sizeof(typed)));
-    swkbdClose(&keyboard);
-    if (done) {
-        text = typed;
-    }
-    return done;
-}
 
 } // namespace
 
@@ -183,6 +133,7 @@ int main(int argc, char** argv) {
     options.data_directory = join_path(dir, "recca_data");
     options.settings_path = join_path(dir, "recca.cfg");
     options.scores_path = join_path(dir, "recca_scores.bin");
+    options.saves_directory = join_path(dir, "saves");
     options.palette_directory = join_path(dir, "palettes");
     options.music_directory = join_path(dir, "music");
     options.favorites_path = join_path(dir, "recca_favorites.txt");

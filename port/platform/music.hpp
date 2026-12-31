@@ -1,9 +1,11 @@
 #ifndef RECCA_PLATFORM_MUSIC_HPP
 #define RECCA_PLATFORM_MUSIC_HPP
 
+#include "audio/change_fade.hpp"
 #include "audio/music_stream.hpp"
 #include "platform/background_writer.hpp"
 #include "platform/boot.hpp"
+#include "platform/music_choice.hpp"
 #include "platform/music_library.hpp"
 #include "runtime/machine.hpp"
 
@@ -31,27 +33,6 @@ constexpr int kTrackCount = 22;
 const GameTrack& game_track(int index); // 0..kTrackCount - 1
 int track_index(std::uint8_t id);       // -1 when id is not in the list (0 = silence)
 
-// What plays in place of a game track: a file in the music folder, or one of many.
-struct MusicChoice {
-    // Empty = the original.  With / at the end any file in that folder and the folders
-    // inside it; / alone is the whole music folder.  kFavoritesChoice = any favorite.
-    std::string file;
-    int song = 1;     // for files with more than one; 0 = the file's first song
-
-    bool is_folder() const { return !file.empty() && file.back() == '/'; }
-    bool is_favorites() const { return file == "*"; }
-    bool is_one_file() const { return !file.empty() && !is_folder() && !is_favorites(); }
-
-    bool operator==(const MusicChoice& other) const {
-        return file == other.file && song == other.song;
-    }
-};
-
-constexpr char kFavoritesChoice[] = "*";
-constexpr char kWholeFolder[] = "/";
-// For the menu.
-std::string choice_title(const MusicChoice& choice);
-
 // What plays when a track without a choice of its own starts.
 enum class RandomMusic { kOff, kFiles, kGameTracks, kBoth, kFavorites, kFolder, kCount };
 
@@ -65,17 +46,6 @@ struct MusicRules {
         return random == other.random && folder == other.folder && another == other.another;
     }
 };
-
-// Which song of a file plays.
-struct SongNumber {
-    int song = 1;
-    int songs = 1;
-};
-
-// nullptr when the file cannot be played.  song counts from 1, and 0 is the file's first
-// song.  Below 0 it picks one: every number below 0 stands for one of them.
-std::unique_ptr<recca::MusicStream> open_music(const std::string& path, int song, bool loop,
-                                               SongNumber& number);
 
 // Plays the game's own tracks outside a game.
 class GameTrackPlayer : public recca::MusicStream {
@@ -102,6 +72,8 @@ public:
 
     void set_files(MusicFiles files);
     void set_favorites(const std::set<std::string>& favorites);
+    // The same number leads to the same choices from the same files; 0 = always others.
+    void set_seed(std::uint32_t seed);
     // The game's own tracks need the ROM.  Call before follow() may want one.
     void prepare_game_tracks(const PrgRom& prg, const ChrImage& chr);
     void forget_game_tracks();
@@ -118,6 +90,8 @@ public:
     void keep_playing(std::uint32_t starts) { starts_ = starts; }
     // Play one track of the game.  Its own tracks must be prepared.
     void play_game_track(int track);
+    // The same for others to render.  nullptr if the tracks are not prepared.
+    recca::MusicStream* game_track_stream(int track);
     void stop();
 
     // Play a file once.
@@ -180,8 +154,7 @@ private:
     float seconds_ = 0.0f;                 // of the tune
     float silence_ = 0.0f;
     bool sounded_ = false;
-    std::array<float, 2> last_{};          // the last sample
-    std::array<float, 2> tail_{};          // fades out, so that a change makes no click
+    recca::ChangeFade fade_;
     ChannelOptions channel_options_;
     std::minstd_rand generator_;
     // Files by number, then the game's own tracks; with favorites, numbers in that list
@@ -201,7 +174,6 @@ private:
     Tune neighbor(const std::string& file, int direction) const;
     void go_on();
     bool may_end() const;
-    void smooth_change(std::vector<float>& samples);
 
     BackgroundWriter loader_; // last, so that it finishes before the rest goes
 };

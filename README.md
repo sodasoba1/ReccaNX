@@ -8,30 +8,31 @@ and builds `recca.nro` for you.
 
 ![The game running on a Switch, with the overlay](docs/pictures/gameplay-1.jpg)
 
-- [New in 1.1](#new-in-11)
+- [New in 1.2](#new-in-12)
 - [Make your copy](#make-your-copy)
 - [What it can do](#what-it-can-do)
 - [Pictures](#pictures)
 - [How the build works](#how-the-build-works)
 - [How the game runs](#how-the-game-runs)
 - [Build the kit yourself](#build-the-kit-yourself)
+- [Why the manual is empty](#why-the-manual-is-empty)
 - [License](#license)
 
-## New in 1.1
+## New in 1.2
 
-- **Practice:** start at any of 104 parts of the stages or at any of the 12 bosses, with the
-  weapon, level and options you choose. Version 1.0 had 11 bosses.
-- **See more:** hit boxes, and a boss's name and remaining hit points in the overlay.
-- **Your music:** choose files, folders or favorites in a list you can browse, change the
-  music with ZL and ZR while you play, and decide what happens when a tune ends.
-- **Your overlay:** more fonts, colors, shapes and frames, boxes that glide to where you want
-  them and stay there, and a place beside the game instead of on top of it.
-- **Rumble**, and the game at the left, middle or right of the screen in any size.
-- **Kits for Linux and macOS** beside the one for Windows.
-- **[A complete disassembly of the game](https://github.com/sodasoba1/Summer-Carnival-92-Recca-Disassembly)** now tells the kit where the code is. It found the
-  missing boss, and it gives logs the real names of routines, stages and enemies.
+- **Random game:** other enemies, stages, bosses, music and colors from a code of six letters
+  and digits. The same code is the same game on every console, and there is one for each day.
+- **Boss rush:** all 12 bosses in a row against the clock.
+- **Retry, rewind and saves:** start again at once, go back up to 30 seconds with the right
+  stick, and keep 8 saved states. Save a replay of a game and play on from its end.
+- **Assists:** autofire, slower enemy shots and a small hit box, with their own best scores.
+- **More music:** IT, XM, S3M, MOD and other tracker music, OGG, FLAC, and NSF files for the
+  Konami VRC7.
+- **Overlay:** ten frame styles, messages that you can move, resize and animate, and a picture
+  of the whole screen while you change it.
+- **The end of the first quest works:** START on TO BE CONTINUED goes on to the second quest.
 
-[CHANGELOG.md](CHANGELOG.md) has the whole list, with the fixes.
+[CHANGELOG.md](CHANGELOG.md) has the whole list, with the fixes, and what was new in 1.1.
 
 ## Make your copy
 
@@ -76,7 +77,7 @@ The macOS kits are new and not tested on a Mac yet. Please report how it goes.
 
 **4. Start Recca NX** from the Homebrew Menu. L or R opens the menu.
 
-To update from 1.0, do the same and copy over the old folder. Settings, scores and music stay.
+To update from an older version, do the same and copy over the old folder. Settings, scores and music stay.
 
 ![The kit at work](docs/pictures/kit.png)
 
@@ -109,9 +110,13 @@ The kit checks your ROM first. The contents after the 16-byte header must have t
 - No sprite flicker, filters, TATE mode, palettes, your own background pictures
 - Stage select, practice of any part of a stage and all 12 bosses with the
   weapons you choose, hit boxes, infinite lives, unused enemies
-- High scores that stay, and a save state
+- Random games by a code that you can share, with other enemies, stages, bosses and music
+- Boss rush against the clock, retry, rewind, 8 saved states, and replays
+- Assists: autofire, slower shots, a small hit box
+- High scores that stay
 - An overlay with score, lives, energy, the boss's hit points and more, on the game or beside it
-- Your own NSF and MP3 music in the game, from files, folders or favorites, and a jukebox
+- Your own music in the game (NSF, IT, XM, S3M, MOD, MP3, OGG, FLAC), from files, folders or
+  favorites, and a jukebox
 - Rumble
 - 720p in handheld mode and 1080p in the dock
 
@@ -119,8 +124,28 @@ The kit checks your ROM first. The contents after the 16-byte header must have t
 
 ## Pictures
 
-The pictures of the new features are from the PC build of the same program, the others from a
-Switch.
+Most pictures are from a Switch, some from the PC build of the same program.
+
+### New in this version
+
+<table>
+<tr>
+<td width="50%"><img src="docs/pictures/random-game.jpg" alt="Random game"><br>Random game: what is mixed, and the code to share</td>
+<td width="50%"><img src="docs/pictures/random-colors.jpg" alt="A random game"><br>The same stage never looks the same: other enemies, other colors</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/pictures/assists.jpg" alt="Assists"><br>Assists, with best scores of their own</td>
+<td width="50%"><img src="docs/pictures/menu-buttons.jpg" alt="The buttons"><br>Rewind, retry and the music on the buttons you like</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/pictures/frame-styles.jpg" alt="Frame styles"><br>Ten frame styles, with a second color and a preview</td>
+<td width="50%"><img src="docs/pictures/overlay-gold.jpg" alt="The overlay with a double frame"><br>The same frames in the game</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/pictures/message-tune.jpg" alt="A message"><br>Messages, here the name of the next tune, stay where you put them</td>
+<td width="50%"><img src="docs/pictures/boss-gunship.jpg" alt="The Gunship"><br>A boss with its hit points at the top</td>
+</tr>
+</table>
 
 ### Practice
 
@@ -156,12 +181,16 @@ Switch.
 <td width="50%"><img src="docs/pictures/menu-overlay-text.jpg" alt="Fonts, colors and shapes"><br>Fonts, colors, shapes and frames</td>
 </tr>
 <tr>
-<td width="50%"><img src="docs/pictures/overlay-move.jpg" alt="Moving a part of the overlay"><br>Moving a box along a grid</td>
+<td width="50%"><img src="docs/pictures/overlay-move.jpg" alt="Moving a part of the overlay"><br>Moving the box for messages. The stripes are not part of the game</td>
 <td width="50%"><img src="docs/pictures/menu-overlay.jpg" alt="The parts of the overlay"><br>The parts and their places</td>
 </tr>
 <tr>
 <td width="50%"><img src="docs/pictures/menu-filters.jpg" alt="Filters"><br>Filters</td>
 <td width="50%"><img src="docs/pictures/menu-palettes.jpg" alt="Palettes"><br>Palettes, with a sample of each stage</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/pictures/palette-c64.jpg" alt="A Commodore 64 palette"><br>Your own <code>.pal</code> files, here with the colors of a Commodore 64</td>
+<td width="50%"><img src="docs/pictures/palette-game-boy.jpg" alt="A Game Boy palette"><br>And with those of a Game Boy</td>
 </tr>
 </table>
 
@@ -220,6 +249,10 @@ BOSS PRACTICE starts at any of them. The overlay shows the name and the hit poin
 <td width="50%"><img src="docs/pictures/gameplay-status-line-2.jpg" alt="The pressed buttons light up at the bottom right"><br>The pressed buttons light up at the bottom right</td>
 <td width="50%"><img src="docs/pictures/gameplay-status-line-3.jpg" alt="The same line in a later scene"><br>The same line in a later scene</td>
 </tr>
+<tr>
+<td width="50%"><img src="docs/pictures/gameplay-5.jpg" alt="The overlay below the game"><br>The overlay below the game and a background picture around it</td>
+<td width="50%"><img src="docs/pictures/gameplay-6.jpg" alt="A busy scene"><br>An extra ship on its way down</td>
+</tr>
 </table>
 
 ### More of the menu
@@ -232,6 +265,14 @@ BOSS PRACTICE starts at any of them. The overlay shows the name and the hit poin
 <tr>
 <td width="50%"><img src="docs/pictures/menu-controls.jpg" alt="Controls"><br>Controls</td>
 <td width="50%"><img src="docs/pictures/menu-overlay-music.jpg" alt="The place and size of one part"><br>The place and size of one part of the overlay</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/pictures/menu-look-neon.jpg" alt="Menu look, neon"><br>Menu look: NEON</td>
+<td width="50%"><img src="docs/pictures/menu-look-mono.jpg" alt="Menu look, mono"><br>Menu look: MONO</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/pictures/menu-experimental.jpg" alt="Experimental sound"><br>Experimental sound</td>
+<td width="50%"><img src="docs/pictures/gameplay-7.jpg" alt="An explosion"><br>Your own background picture beside the game</td>
 </tr>
 </table>
 
@@ -351,8 +392,8 @@ Load the ROM with `load_rom()`, copy its `prg` and `chr` into the machine, set
 
 ## Build the kit yourself
 
-You need devkitPro with devkitA64, libnx and switch-sdl2 for the Switch part, and Zig
-0.15.2 for the program. No ROM is needed.
+You need devkitPro with devkitA64, libnx, switch-sdl2, switch-libvorbis, switch-flac and
+switch-libmodplug for the Switch part, and Zig 0.15.2 for the program. No ROM is needed.
 
 ```sh
 export DEVKITPRO=/opt/devkitpro
@@ -389,9 +430,16 @@ cmake --build build/pc && ctest --test-dir build/pc
 |---|---|
 | `kit/` | the program that makes the NRO |
 | `port/runtime/` | memory, MMC3, timing, interrupts |
-| `port/video/`, `port/audio/` | picture and sound chip, HD tiles, NSF and MP3 |
+| `port/video/`, `port/audio/` | picture and sound chip, HD tiles, NSF and other music |
 | `port/platform/` | window, menu, input, files, start modes |
 | `port/switch/` | start-up on the Switch and the Switch build |
+
+## Why the manual is empty
+
+OPTIONS, MANUAL opens a small book, but its pages are placeholders for now. The game's original
+manual has artwork and text that belong to its publisher, so it is not in this repository or in
+the kits, just like the ROM. Version 1.3 is planned to have a new manual, written and drawn for
+Recca NX.
 
 ## License
 

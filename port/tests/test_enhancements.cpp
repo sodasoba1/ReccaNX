@@ -1,9 +1,12 @@
+#include "platform/booklet.hpp"
 #include "platform/canvas.hpp"
+#include "platform/manual_pages.hpp"
 #include "platform/options.hpp"
 #include "runtime/game_addresses.hpp"
 #include "platform/overlay.hpp"
 #include "platform/screen_look.hpp"
 #include "platform/screens.hpp"
+#include "platform/sound_wave.hpp"
 #include "platform/viewport.hpp"
 #include "video/chr_sheet.hpp"
 #include "video/enhanced.hpp"
@@ -551,9 +554,49 @@ void test_options_menu() {
         const std::vector<MenuItem> items = menu.items(settings);
         return std::find(items.begin(), items.end(), item) != items.end();
     };
-    check(!has(MenuItem::kLoadState), "LOAD STATE needs a saved state");
-    menu.set_state_available(true);
-    check(has(MenuItem::kLoadState), "LOAD STATE appears");
+    select(menu, settings, MenuItem::kLoadState);
+    check(menu.activate(settings) == MenuAction::kNone && menu.is_open(), "nothing is saved yet");
+    menu.adjust(settings, 1);
+    check(settings.state_slot == 1 && menu.value(settings, MenuItem::kSaveState) == "2: EMPTY",
+          "another place for a state");
+    settings.state_titles[1] = "STAGE 2  00:41";
+    check(menu.activate(settings) == MenuAction::kLoadState, "LOAD STATE");
+    menu.open();
+
+    // The random game
+    select(menu, settings, MenuItem::kPlay);
+    menu.activate(settings);
+    check(!has(MenuItem::kRandom) && !has(MenuItem::kBossRush), "only with the original game");
+    settings.can_shuffle = true;
+    select(menu, settings, MenuItem::kRandom);
+    menu.activate(settings);
+    settings.boot.random = kRandomParts;
+    select(menu, settings, MenuItem::kShuffleMusic);
+    menu.adjust(settings, 1);
+    select(menu, settings, MenuItem::kStartGame);
+    check(menu.activate(settings) == MenuAction::kStartGame && settings.boot.mode == StartMode::kRandom
+              && (settings.boot.random & kRandomParts) == (kRandomParts & ~kRandomMusic)
+              && (settings.boot.random & kRandomBits) != 0u,
+          "a new game keeps what is shuffled");
+    const std::uint32_t last_code = settings.boot.random;
+    settings.random_kind = RandomKind::kCode;
+    menu.open();
+    select(menu, settings, MenuItem::kPlay);
+    menu.activate(settings);
+    select(menu, settings, MenuItem::kRandom);
+    menu.activate(settings);
+    select(menu, settings, MenuItem::kStartGame);
+    menu.activate(settings);
+    check(settings.boot.random == last_code, "the same code again");
+    settings = Settings{};
+    menu.open();
+    check(!has(MenuItem::kSameCode) && menu.title() == "RECCA - PAUSED", "not in a random game");
+    menu.set_random_run("K7Q-X2M");
+    check(menu.title() == "RANDOM GAME  K7Q-X2M" && has(MenuItem::kNewCode), "the code in the menu");
+    select(menu, settings, MenuItem::kSameCode);
+    check(menu.activate(settings) == MenuAction::kSameCode && !menu.is_open(), "the same code again");
+    menu.set_random_run("");
+    menu.open();
 
     select(menu, settings, MenuItem::kVideo);
     menu.activate(settings);
@@ -784,6 +827,20 @@ void test_options_menu() {
         check_page();
     }
 
+    // Also with the names of all frames and the row for their second color
+    const OverlayLook usual_look = settings.overlay_look;
+    settings.overlay_look.frame = 2;
+    for (int style = 0; style < static_cast<int>(FrameStyle::kCount); ++style) {
+        settings.overlay_look.frame_style = static_cast<FrameStyle>(style);
+        menu.open();
+        select(menu, settings, MenuItem::kOverlay);
+        menu.activate(settings);
+        select(menu, settings, MenuItem::kOverlayText);
+        menu.activate(settings);
+        check_page();
+    }
+    settings.overlay_look = usual_look;
+
     // Every button can be set, but one always opens the menu.
     menu.open();
     select(menu, settings, MenuItem::kControls);
@@ -905,20 +962,68 @@ void test_options_menu() {
     menu.resize(settings, 1);
     check(settings.overlay.item(OverlayPart::kTime).size
               == static_cast<int>(settings.overlay_size) + 2, "one size larger than the rest");
-    const OptionsMenu::Neighbor score{OverlayPart::kScore, Join::kBelow, true};
+    using Side = OptionsMenu::Side;
+    const std::string apart = settings.overlay.to_text();
     menu.activate(settings);
-    menu.join(settings, &score);
-    check(!menu.carrying() && menu.part() == OverlayPart::kScore
+    menu.start_join(settings);
+    menu.join_with(settings, OverlayPart::kScore, Side::kBelow);
+    check(menu.joining() && menu.part() == OverlayPart::kScore
               && settings.overlay.item(OverlayPart::kTime).joined == Join::kBelow
               && settings.overlay.item(OverlayPart::kTime).place == Place::kTopLeft,
           "a box goes below another one");
-    menu.join(settings, nullptr);
+    check(menu.join_text() == "TIME BELOW SCORE", "the page says so");
+    menu.turn_join(settings);
     check(settings.overlay.item(OverlayPart::kTime).joined == Join::kBeside, "then beside it");
-    menu.join(settings, nullptr);
-    check(settings.overlay.leader(OverlayPart::kTime) == OverlayPart::kTime
-              && settings.overlay.item(OverlayPart::kTime).x == 40, "then on its own, near it");
-    menu.join(settings, nullptr);
-    check(settings.overlay.last(OverlayPart::kScore) == OverlayPart::kScore, "nothing to join");
+    menu.turn_join(settings);
+    check(menu.part() == OverlayPart::kTime
+              && settings.overlay.item(OverlayPart::kScore).joined == Join::kBelow
+              && settings.overlay.item(OverlayPart::kTime).pinned
+              && settings.overlay.item(OverlayPart::kTime).x == 40, "then above it, at its place");
+    menu.back(settings);
+    check(!menu.joining() && menu.carrying() && menu.part() == OverlayPart::kTime
+              && settings.overlay.to_text() == apart, "B leaves both as they were");
+    menu.start_join(settings);
+    menu.join_with(settings, OverlayPart::kScore, Side::kRight);
+    menu.activate(settings);
+    check(!menu.joining() && !menu.carrying()
+              && settings.overlay.leader(OverlayPart::kTime) == OverlayPart::kScore, "A keeps it");
+    menu.start_join(settings);
+    const std::string joined = settings.overlay.to_text();
+    settings.overlay.item(OverlayPart::kScore).size = 4;
+    const std::string larger = settings.overlay.to_text();
+    menu.start_join(settings);
+    menu.take_out(settings, {300, 200, 60, 20}, {0, 0, 640, 360});
+    check(!menu.joining() && menu.carrying() && menu.part() == OverlayPart::kTime
+              && settings.overlay.leader(OverlayPart::kTime) == OverlayPart::kTime
+              && settings.overlay.item(OverlayPart::kTime).pinned
+              && settings.overlay.item(OverlayPart::kTime).size == 4,
+          "a part leaves its box in the same size, and is carried at once");
+    menu.back(settings);
+    check(settings.overlay.to_text() == larger && joined != larger, "B puts it back");
+
+    // The message has a place of its own.
+    settings.overlay.from_text("score8 lives8/");
+    check(settings.overlay.item(OverlayPart::kMessage).place == Place::kBottomMiddle,
+          "messages are on in settings that do not know them");
+    settings.overlay.set_place(OverlayPart::kMessage, Place::kTopLeft);
+    settings.overlay.item(OverlayPart::kMessage).size = 2;
+    OverlayLayout again;
+    again.from_text(settings.overlay.to_text());
+    check(again.item(OverlayPart::kMessage).place == Place::kTopLeft
+              && again.item(OverlayPart::kMessage).size == 2, "its place is saved");
+    settings.overlay.join(OverlayPart::kMessage, OverlayPart::kScore, Join::kBelow);
+    settings.overlay.join(OverlayPart::kScore, OverlayPart::kMessage, Join::kBelow);
+    check(settings.overlay.to_text() == again.to_text(), "it joins no other box");
+    settings.overlay.from_text(kLayouts[1].text);
+    settings.overlay.item(OverlayPart::kMessage) = again.item(OverlayPart::kMessage);
+    menu.open();
+    select(menu, settings, MenuItem::kOverlay);
+    menu.activate(settings);
+    select(menu, settings, MenuItem::kLayout);
+    check(menu.value(settings, MenuItem::kLayout) == kLayouts[1].name, "it is not a part of a preset");
+    menu.adjust(settings, 1);
+    check(settings.overlay.item(OverlayPart::kMessage).size == 2, "which leave it as it is");
+    settings.overlay.item(OverlayPart::kMessage) = OverlayLayout().item(OverlayPart::kMessage);
     settings.overlay.from_text("score1 time1/ lives3 fps3+");
     settings.overlay.join(OverlayPart::kFps, OverlayPart::kTime, Join::kBeside);
     check(settings.overlay.to_text().rfind("score1 time1/ lives1+ fps1+ ", 0) == 0,
@@ -1007,7 +1112,7 @@ void test_settings_text() {
     changed.smoothed_tiles = true;
     changed.channels = {recca::StereoMix::kPins, true, true, true};
     changed.stage = {recca::OutputStage::kNes, 2, 3};
-    changed.jukebox = {JukeboxShow::kMp3, JukeboxOrder::kShuffle};
+    changed.jukebox = {JukeboxShow::kRecordings, JukeboxOrder::kShuffle};
     changed.status_line = StatusLine::kCovered;
     changed.logging = false;
     changed.volume = 3;
@@ -1082,6 +1187,18 @@ void test_settings_text() {
     settings_from_text("version=2\npad_zl=0\n", older);
     check(older.pad_map[static_cast<std::size_t>(PadButton::kZL)] == PadAction::kNone,
           "and can be turned off");
+    const auto stick = [](const std::string& saved) {
+        Settings read;
+        settings_from_text(saved, read);
+        return read.pad_map[static_cast<std::size_t>(PadButton::kRightStick)];
+    };
+    check(stick("version=2\npad_right_stick=0\n") == PadAction::kRewind
+              && stick("pad_right_stick=0\n") == PadAction::kRewind,
+          "the right stick of older files goes back in time");
+    check(stick("version=2\npad_right_stick=0\npad_x=" + std::to_string(static_cast<int>(PadAction::kRewind))
+                + "\n") == PadAction::kNone, "but not if another button does");
+    check(stick("version=2\npad_right_stick=3\n") == PadAction::kBoth, "or if it does something");
+    check(stick("version=3\npad_right_stick=0\n") == PadAction::kNone, "and it can be turned off");
     settings_from_text("hide_status=1\n", loaded);
     check(loaded.status_line == StatusLine::kCutOff, "HIDE STATUS LINE of older files");
     settings_from_text("show_fps=1\n", loaded);
@@ -1307,6 +1424,191 @@ recca::platform::MusicFiles library(std::vector<std::string> files) {
     return std::make_shared<const recca::platform::MusicLibrary>("", std::move(files));
 }
 
+void add_game(recca::platform::Jukebox& jukebox) {
+    std::vector<std::string> tracks;
+    for (int track = 0; track < recca::platform::kTrackCount; ++track) {
+        tracks.emplace_back(recca::platform::game_track(track).name);
+    }
+    jukebox.set_game("RECCA", tracks);
+}
+
+// What is heard now, and not what still waits to be heard.
+void test_sound_wave() {
+    recca::platform::SoundWave wave;
+    wave.add(std::vector<float>(2u * 4096u, 0.5f));
+    wave.look(0);
+    const std::size_t middle = recca::platform::SoundWave::kSamples / 2u;
+    check(wave.samples().size() == 2u * middle && wave.samples()[middle] == 0.5f, "the wave of the sound");
+    wave.add(std::vector<float>(2u * 4096u, 0.0f));
+    wave.look(4096);
+    check(wave.samples()[middle - 1u] == 0.5f && wave.samples()[middle] == 0.0f, "now is in the middle");
+    wave.look(0);
+    check(wave.samples()[middle] == 0.0f, "silence");
+    check(recca::platform::music_kind("bytebeat.js") == recca::platform::MusicKind::kNone
+              && recca::platform::music_kind("a.bytebeat") == recca::platform::MusicKind::kNone
+              && recca::platform::music_kind("bytebeat.txt") == recca::platform::MusicKind::kNone,
+          "formulas are no music");
+}
+
+// Parts that leave their box, and boxes while values come and go: the text stays as large.
+void test_overlay_sizes() {
+    using namespace recca::platform;
+    Settings settings;
+    OptionsMenu menu;
+    const auto detach = [&](const char* layout, MenuItem item) {
+        settings.overlay.from_text(layout);
+        menu.open();
+        select(menu, settings, MenuItem::kOverlay);
+        menu.activate(settings);
+        select(menu, settings, MenuItem::kLives);
+        menu.activate(settings);
+        select(menu, settings, item);
+        menu.adjust(settings, item == MenuItem::kJoin ? -1 : 1);
+        return settings.overlay.item(OverlayPart::kLives);
+    };
+    for (const MenuItem item : {MenuItem::kJoin, MenuItem::kPlace}) {
+        const OverlayItem lives = detach("score1h8v8s5 lives1s1+ time1/", item);
+        check(lives.size == 5 && lives.joined == Join::kNo
+                  && settings.overlay.leader(OverlayPart::kLives) == OverlayPart::kLives,
+              "a part that leaves its box is as large as it was there");
+        check(settings.overlay.item(OverlayPart::kScore).size == 5, "and so is the box");
+        check(detach("score1 lives1s2+", item).size == 0, "the usual size stays the usual one");
+    }
+    const OverlayItem near = detach("score1h8v8s5 lives1+", MenuItem::kJoin);
+    check(near.pinned && near.x == 8 && near.y > 8, "a pinned one stays near its box");
+
+    static Canvas canvas;
+    const auto pills = [](const OverlayLayout& layout, bool boss, const char* score) {
+        std::vector<Pill> result;
+        for (const OverlayItem& item : layout.items()) {
+            Pill pill;
+            pill.id = static_cast<int>(item.part);
+            pill.place = item.place;
+            pill.joined = item.joined;
+            pill.size = item.size;
+            pill.message = item.part == OverlayPart::kMessage;
+            pill.label = item.part == OverlayPart::kBoss ? "BOSS" : "ENERGY";
+            pill.value = pill.message ? "" : item.part == OverlayPart::kBoss ? (boss ? "40" : "") : score;
+            result.push_back(pill);
+        }
+        return result;
+    };
+    for (const int height : {720, 1080}) {
+        canvas.begin(height * 16 / 9, height);
+        for (int number = 1; number < kLayoutCount; ++number) {
+            for (int size = 0; size < static_cast<int>(OverlaySize::kCount); ++size) {
+                OverlayLayout layout;
+                layout.from_text(kLayouts[number].text);
+                const auto usual = static_cast<OverlaySize>(size);
+                const int step = steady_step(canvas, usual, pills(layout, true, "0012300"), nullptr, nullptr);
+                const auto font_of = [&](bool boss, const char* score, OverlayView& view) {
+                    canvas.begin(height * 16 / 9, height);
+                    view.draw(canvas, Theme(0, 1), usual, {}, pills(layout, boss, score), 0.0f, false,
+                              nullptr, nullptr, {}, step);
+                    const PlacedBox* const box = view.box_with(static_cast<int>(OverlayPart::kScore));
+                    return box == nullptr ? Font::kCount : box->font;
+                };
+                OverlayView quiet;
+                OverlayView fight;
+                const Font font = font_of(false, "1111111", quiet);
+                check(font != Font::kCount && font == font_of(true, "9888888", fight),
+                      "a boss or other numbers do not change the size");
+
+                // Detached, after the sizes were kept
+                keep_sizes(layout, quiet, usual);
+                const OverlayLayout before_that = layout;
+                for (const OverlayItem& item : before_that.items()) {
+                    if (layout.leader(item.part) != item.part && item.place != Place::kOff) {
+                        layout.set_joined(item.part, Join::kNo);
+                    }
+                }
+                OverlayView apart;
+                canvas.begin(height * 16 / 9, height);
+                apart.draw(canvas, Theme(0, 1), usual, {}, pills(layout, false, "1111111"), 0.0f, false,
+                           nullptr);
+                for (const PlacedBox& box : apart.boxes()) {
+                    const PlacedBox* const before = quiet.box_with(apart.id_of(box.leader));
+                    check(before != nullptr && box.font <= before->font, "nothing gets larger when it is detached");
+                }
+
+                // The real size in the menu
+                const Area space{352.0f, 230.0f, 240.0f, 60.0f};
+                const std::vector<Pill> shown = pills(layout, false, "1111111");
+                for (const PlacedBox& box : apart.boxes()) {
+                    const PlacedBox real = real_size_box(canvas, space, shown, box, apart.id_of(box.leader));
+                    check(real.font == box.font && real.area.height == box.area.height
+                              && (box.area.width > space.width || real.area.width == box.area.width)
+                              && real.area.x >= space.x - 0.01f, "the real size is the size in the game");
+                }
+            }
+        }
+    }
+}
+
+// The manual: its pages, and what is drawn while one turns.
+void test_booklet() {
+    using namespace recca::platform;
+    for (int number = 0; number < Booklet::kPages; ++number) {
+        recca::Image picture;
+        const ManualPage& page = manual_page(number);
+        check(recca::load_picture(page.data, page.size, picture) && picture.width == 922
+                  && picture.height == 1400, "a page of the manual");
+    }
+    Booklet book;
+    const Area space{0.0f, 0.0f, 1920.0f, 1000.0f};
+    book.open();
+    book.turn(-1);
+    check(book.target() == 0 && book.place() == "COVER", "nothing before the cover");
+    const auto pages = [&] {
+        std::vector<int> result;
+        for (const Booklet::Mesh& mesh : book.draw(space, 1.0f)) {
+            check(!mesh.triangles.empty() && mesh.triangles.size() % 3u == 0u, "whole triangles");
+            if (mesh.page >= 0) {
+                result.push_back(mesh.page);
+            }
+        }
+        return result;
+    };
+    check(pages() == std::vector<int>{0}, "the cover alone");
+    book.turn(1);
+    for (int frame = 0; frame < 120 && book.position() < 1.0f; ++frame) {
+        book.advance(1.0f / 60.0f, true);
+        (void)pages();
+    }
+    check(book.position() == 1.0f && pages() == (std::vector<int>{1, 2}), "two pages side by side");
+    book.turn(1);
+    book.advance(0.24f, true);
+    const std::vector<int> turning = pages();
+    check(turning.size() >= 3u && turning[0] == 1 && turning[1] == 4, "the next ones show under it");
+    for (int i = 0; i < 9; ++i) {
+        book.turn(1);
+    }
+    book.advance(0.0f, false);
+    check(book.position() == 6.0f && pages() == std::vector<int>{11} && book.place() == "BACK",
+          "without motion it is at the back at once");
+    book.toggle_zoom();
+    book.advance(0.0f, false);
+    float highest = 0.0f;
+    for (const Booklet::Mesh& mesh : book.draw(space, 1.0f)) {
+        for (const Canvas::Vertex& vertex : mesh.triangles) {
+            highest = std::max(highest, vertex.y);
+        }
+    }
+    check(highest > 1500.0f, "a page can be large");
+
+    Settings settings;
+    OptionsMenu menu;
+    menu.open();
+    select(menu, settings, MenuItem::kOptions);
+    menu.activate(settings);
+    select(menu, settings, MenuItem::kManual);
+    menu.activate(settings);
+    check(menu.page() == MenuPage::kManual, "the manual opens");
+    menu.back(settings);
+    check(menu.page() == MenuPage::kOptions && menu.selected_item(settings) == MenuItem::kManual,
+          "and closes where it was opened");
+}
+
 // The jukebox without sound: what plays next, and when.
 void test_jukebox() {
     using namespace recca::platform;
@@ -1314,6 +1616,7 @@ void test_jukebox() {
     Jukebox jukebox;
     JukeboxOptions options;
     options.view = JukeboxView::kTitles;
+    add_game(jukebox);
     jukebox.set_files(library({"SONGS.NSF", "ONE.MP3", "TWO.mp3"}));
     jukebox.open(options);
     check(jukebox.rows().size() == 3u + kTrackCount, "every file and the game's tracks");
@@ -1352,7 +1655,7 @@ void test_jukebox() {
     check(options.show == JukeboxShow::kChipTunes && jukebox.rows().size() == 1u,
           "only chip tunes");
     jukebox.adjust(options, 1);
-    check(options.show == JukeboxShow::kMp3 && jukebox.rows().size() == 2u, "only MP3 files");
+    check(options.show == JukeboxShow::kRecordings && jukebox.rows().size() == 2u, "only MP3 files");
     jukebox.move(-1);
     jukebox.adjust(options, 1);
     check(jukebox.focus() == Focus::kButtons && jukebox.button() == Jukebox::kForwardButton,
@@ -1385,6 +1688,7 @@ void test_jukebox_folders() {
     using Type = Jukebox::Row::Type;
     Jukebox jukebox;
     jukebox.set_can_find(true);
+    add_game(jukebox);
     JukeboxOptions options;
     jukebox.open(options);
     check(!jukebox.ready() && jukebox.rows().size() == kTrackCount,
@@ -1488,7 +1792,7 @@ void test_jukebox_folders() {
     options = {};
     for (const JukeboxView view : {JukeboxView::kFolders, JukeboxView::kTitles}) {
         options.view = view;
-        options.show = JukeboxShow::kMp3;
+        options.show = JukeboxShow::kRecordings;
         jukebox.open(options);
         check(names() == "A|B|C|", "a letter for each group");
         jukebox.jump(1);
@@ -1565,6 +1869,7 @@ void test_large_library() {
     check(files->find("Game 0/A track 0.nsf") >= 0 && files->find("gone.nsf") < 0, "find a file");
     Jukebox jukebox;
     JukeboxOptions options;
+    add_game(jukebox);
     jukebox.set_files(files);
     const auto listing = std::chrono::steady_clock::now();
     options.view = JukeboxView::kTitles;
@@ -1700,7 +2005,10 @@ int main() {
     test_settings_text();
     test_viewport();
     test_overlay();
+    test_overlay_sizes();
     test_screen_look();
+    test_sound_wave();
+    test_booklet();
     test_jukebox();
     test_jukebox_folders();
     test_large_library();

@@ -4,7 +4,10 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace recca::platform {
@@ -31,6 +34,12 @@ struct TextureArea {
     float v1 = 0.0f;
 };
 
+// A font file in memory, which has to stay there.
+struct FontFile {
+    const std::uint8_t* data = nullptr;
+    int number = 0; // in a file with several fonts
+};
+
 // Everything the menus draw, in one white texture that differs only in opacity: a
 // solid spot for shapes, the letters of each font size and the logo.  Built for the
 // screen's resolution, so that text stays sharp.
@@ -46,12 +55,24 @@ public:
         TextureArea area;
     };
 
+    UiAtlas();
+    ~UiAtlas();
+    UiAtlas(const UiAtlas&) = delete;
+    UiAtlas& operator=(const UiAtlas&) = delete;
+
+    // Fonts for letters that the menu's own do not have, such as Japanese.  find runs when
+    // a text needs one for the first time.  Call before build().
+    void set_more_fonts(std::function<std::vector<FontFile>()> find);
+    // Before each picture: makes room if the space for those letters is full.
+    void begin_picture();
+
     // Pixels per unit of the 640x360 layout, and the overlay's font.
     void build(float scale, int overlay_face);
     // Changes with each new texture.
     int version() const { return version_; }
     float scale() const { return scale_; }
 
+    // Draws a letter that it does not have yet.
     const Glyph& glyph(Font font, char32_t character) const;
     // Height of a capital letter in pixels.
     float cap_height(Font font) const { return cap_height_[static_cast<std::size_t>(font)]; }
@@ -65,6 +86,12 @@ public:
     int width() const { return width_; }
     int height() const { return height_; }
     const std::vector<std::uint8_t>& rgba() const { return rgba_; }
+    // The lines that got new letters since the last call.
+    struct Lines {
+        int first = 0;
+        int end = 0;
+    };
+    Lines take_new_lines() const;
 
 private:
     // One entry for each character from space to U+00FF, then the extra ones.
@@ -75,7 +102,10 @@ private:
     int version_ = 0;
     int width_ = 0;
     int height_ = 0;
-    std::vector<std::uint8_t> rgba_;
+    // The letters from other fonts.  Texts ask for them while they are measured and drawn.
+    struct MoreLetters;
+    std::unique_ptr<MoreLetters> more_;
+    mutable std::vector<std::uint8_t> rgba_;
     std::array<std::array<Glyph, kGlyphs>, static_cast<std::size_t>(Font::kCount)> glyphs_{};
     std::array<float, static_cast<std::size_t>(Font::kCount)> cap_height_{};
     TextureArea solid_;

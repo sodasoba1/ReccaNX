@@ -1,4 +1,7 @@
 #include "platform/options.hpp"
+#include "platform/sound_names.hpp"
+
+#include "platform/game_run.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -6,6 +9,12 @@
 #include <cstdlib>
 
 namespace recca::platform {
+// The overlay part that an item of the OVERLAY page stands for, or -1.
+int overlay_part(MenuItem item) {
+    const int part = static_cast<int>(item) - static_cast<int>(MenuItem::kFps);
+    return part >= 0 && part < static_cast<int>(kOverlayParts) ? part : -1;
+}
+
 namespace {
 
 constexpr int kScanlineStep = 25;
@@ -71,6 +80,8 @@ constexpr ModeWindow kModeWindows[] = {
     {MenuItem::kScoreAttack, MenuPage::kScoreAttack, StartMode::kScoreAttack},
     {MenuItem::kTimeAttack, MenuPage::kTimeAttack, StartMode::kTimeAttack},
     {MenuItem::kZankiMode, MenuPage::kZankiMode, StartMode::kZankiAttack},
+    {MenuItem::kRandom, MenuPage::kRandom, StartMode::kRandom},
+    {MenuItem::kBossRush, MenuPage::kBossRush, StartMode::kBossRush},
 };
 
 const ModeWindow* mode_window(MenuPage page) {
@@ -80,6 +91,18 @@ const ModeWindow* mode_window(MenuPage page) {
         }
     }
     return nullptr;
+}
+
+// The bit of the random game's code that an item switches, or 0.
+std::uint32_t random_part(MenuItem item) {
+    switch (item) {
+    case MenuItem::kShuffleEnemies: return kRandomEnemies;
+    case MenuItem::kShuffleStages: return kRandomStages;
+    case MenuItem::kShuffleBosses: return kRandomBosses;
+    case MenuItem::kShuffleMusic: return kRandomMusic;
+    case MenuItem::kShuffleColors: return kRandomColors;
+    default: return 0;
+    }
 }
 
 // The setting behind an item that is a checkbox, otherwise nullptr.
@@ -111,6 +134,8 @@ bool* checkbox_setting(Settings& settings, MenuItem item) {
     case MenuItem::kLogging: return &settings.logging;
     case MenuItem::kHitboxes: return &settings.hitboxes;
     case MenuItem::kBeside: return &settings.overlay_beside;
+    case MenuItem::kAutofire: return &settings.autofire;
+    case MenuItem::kSmallShip: return &settings.small_ship;
     default: return nullptr;
     }
 }
@@ -138,31 +163,6 @@ const char* dots_name(Dots value) {
     case Dots::kCount: break;
     }
     return "?";
-}
-
-const char* stereo_name(StereoMix value) {
-    switch (value) {
-    case StereoMix::kOff: return "OFF";
-    case StereoMix::kSoft: return "SOFT";
-    case StereoMix::kWide: return "WIDE";
-    case StereoMix::kPins: return "CHIP PINS";
-    case StereoMix::kCount: break;
-    }
-    return "?";
-}
-
-const char* output_name(OutputStage value) {
-    switch (value) {
-    case OutputStage::kClean: return "PRO SOUND";
-    case OutputStage::kFamicom: return "FAMICOM";
-    case OutputStage::kNes: return "NES";
-    case OutputStage::kCount: break;
-    }
-    return "?";
-}
-
-std::string strength(int value) {
-    return value == 0 ? "OFF" : std::to_string(value);
 }
 
 const char* shape_name(BoxShape value) {
@@ -214,6 +214,7 @@ int* overlay_color(Settings& settings, MenuItem item) {
     case MenuItem::kNameColor: return &settings.overlay_look.name_color;
     case MenuItem::kBoxColor: return &settings.overlay_look.box_color;
     case MenuItem::kFrameColor: return &settings.overlay_look.frame_color;
+    case MenuItem::kFrameColor2: return &settings.overlay_look.frame_color_2;
     default: return nullptr;
     }
 }
@@ -302,14 +303,12 @@ int theme_number(const Settings& settings) {
     return -1;
 }
 
-// The overlay part that an item of the OVERLAY page stands for, or -1.
-int overlay_part(MenuItem item) {
-    const int part = static_cast<int>(item) - static_cast<int>(MenuItem::kFps);
-    return part >= 0 && part < static_cast<int>(kOverlayParts) ? part : -1;
-}
-
 MenuItem item_for(OverlayPart part) {
     return static_cast<MenuItem>(static_cast<int>(MenuItem::kFps) + static_cast<int>(part));
+}
+
+bool two_colors(FrameStyle style) {
+    return style != FrameStyle::kFade && style != FrameStyle::kSolid && style != FrameStyle::kNeon;
 }
 
 OverlayLayout named_layout(int number) {
@@ -331,7 +330,9 @@ int layout_number(const Settings& settings) {
 bool uses_status_line(const Settings& settings) {
     const auto& parts = settings.overlay.items();
     return std::any_of(parts.begin(), parts.end(),
-                       [](const OverlayItem& part) { return in_status_line(part.place); });
+                       [](const OverlayItem& part) {
+                           return in_status_line(part.place) && part.part != OverlayPart::kMessage;
+                       });
 }
 
 // Parts in the status line need its panel.  The user's own choice comes back when the last
@@ -349,7 +350,10 @@ void follow_status_line(Settings& settings) {
 }
 
 void step_place(Settings& settings, OverlayPart part, int direction) {
-    const Place place = step_enum(settings.overlay.item(part).place, direction);
+    Place place = step_enum(settings.overlay.item(part).place, direction);
+    while (part == OverlayPart::kMessage && in_status_line(place)) {
+        place = step_enum(place, direction);
+    }
     const bool was_there = uses_status_line(settings);
     settings.overlay.set_place(part, place);
     if (in_status_line(place) || (was_there && !uses_status_line(settings))) {
@@ -367,7 +371,9 @@ void step_layout(Settings& settings, int direction) {
     const bool has_own = !(settings.own_overlay == OverlayLayout{});
     const int current = number < 0 ? kLayoutCount : number;
     const int next = step_int(current, direction, 0, kLayoutCount - (has_own ? 0 : 1), 1);
+    const OverlayItem message = settings.overlay.item(OverlayPart::kMessage);
     settings.overlay = next == kLayoutCount ? settings.own_overlay : named_layout(next);
+    settings.overlay.item(OverlayPart::kMessage) = message; // stays as it is
     follow_status_line(settings);
 }
 
@@ -491,6 +497,11 @@ const Field kFields[] = {
     RECCA_INT_FIELD("overlay_name_color", overlay_look.name_color, 0, kOverlayColorCount),
     RECCA_INT_FIELD("overlay_box_color", overlay_look.box_color, 0, kOverlayColorCount),
     RECCA_INT_FIELD("overlay_frame_color", overlay_look.frame_color, 0, kOverlayColorCount),
+    RECCA_INT_FIELD("overlay_frame_color_2", overlay_look.frame_color_2, 0, kOverlayColorCount),
+    RECCA_ENUM_FIELD("overlay_frame_style", overlay_look.frame_style, FrameStyle),
+    RECCA_INT_FIELD("music_width", music_width, 0, kMusicWidthCount - 1),
+    RECCA_ENUM_FIELD("message_in", message_in, MessageMotion),
+    RECCA_ENUM_FIELD("message_out", message_out, MessageMotion),
     RECCA_BOOL_FIELD("overlay_beside", overlay_beside),
     RECCA_INT_FIELD("overlay_grid", overlay_grid, 0, kGridCount - 1),
     RECCA_ENUM_FIELD("picture_side", picture_side, Side),
@@ -540,6 +551,14 @@ const Field kFields[] = {
     RECCA_BOOL_FIELD("enemy_00", enemy_00),
     RECCA_BOOL_FIELD("enemy_3e", enemy_3e),
     RECCA_BOOL_FIELD("hitboxes", hitboxes),
+    RECCA_BOOL_FIELD("autofire", autofire),
+    RECCA_INT_FIELD("bullet_speed", bullet_speed, 0, kBulletSpeeds - 1),
+    RECCA_BOOL_FIELD("small_ship", small_ship),
+    RECCA_ENUM_FIELD("random_kind", random_kind, RandomKind),
+    {"random_code", 0, static_cast<int>(kRandomParts | kRandomBits),
+     [](const Settings& s) { return static_cast<int>(s.boot.random); },
+     [](Settings& s, int v) { s.boot.random = static_cast<std::uint32_t>(v); }},
+    RECCA_INT_FIELD("state_slot", state_slot, 0, kStateSlots - 1),
 };
 
 // The settings that are text: a palette name, a background file, and for each game track with other music
@@ -551,7 +570,7 @@ constexpr char kMusicFolderField[] = "random_folder";
 constexpr char kOverlayField[] = "overlay";
 constexpr char kOwnOverlayField[] = "own_overlay";
 constexpr char kVersionField[] = "version"; // of the settings, missing before 2
-constexpr char kVersion[] = "2";
+constexpr char kVersion[] = "3";
 constexpr char kOldFpsField[] = "show_fps"; // read only: from before the overlay
 
 void read_music_field(const std::string& name, const std::string& value, Settings& settings) {
@@ -594,7 +613,7 @@ std::string settings_to_text(const Settings& settings) {
 
 void settings_from_text(const std::string& text, Settings& settings) {
     std::size_t start = 0;
-    bool old = !text.empty();
+    int version = text.empty() ? 3 : 1;
     while (start < text.size()) {
         const std::size_t end = std::min(text.find('\n', start), text.size());
         const std::string line = text.substr(start, end - start);
@@ -613,7 +632,7 @@ void settings_from_text(const std::string& text, Settings& settings) {
             continue;
         }
         if (name == kVersionField) {
-            old = false;
+            version = static_cast<int>(std::strtol(text_value.c_str(), nullptr, 10));
             continue;
         }
         if (name == kMusicFolderField) {
@@ -654,9 +673,16 @@ void settings_from_text(const std::string& text, Settings& settings) {
     // Two buttons that did nothing before now change the music.
     for (const PadButton button : {PadButton::kZL, PadButton::kZR}) {
         PadAction& action = settings.pad_map[static_cast<std::size_t>(button)];
-        if (old && action == PadAction::kNone) {
+        if (version < 2 && action == PadAction::kNone) {
             action = kDefaultPadMap[static_cast<std::size_t>(button)];
         }
+    }
+    // Pressing the right stick did nothing either, and now it goes back in time.
+    PadAction& stick = settings.pad_map[static_cast<std::size_t>(PadButton::kRightStick)];
+    if (version < 3 && stick == PadAction::kNone
+        && std::find(settings.pad_map.begin(), settings.pad_map.end(), PadAction::kRewind)
+            == settings.pad_map.end()) {
+        stick = PadAction::kRewind;
     }
 }
 
@@ -699,29 +725,63 @@ void OptionsMenu::open() {
 
 void OptionsMenu::close() {
     open_ = false;
+    joining_ = false;
 }
 
 std::vector<MenuItem> OptionsMenu::items(const Settings& settings) const {
     std::vector<MenuItem> result;
     switch (page_) {
     case MenuPage::kMain:
-        result = {MenuItem::kResume, MenuItem::kVideo, MenuItem::kAudio, MenuItem::kPlay,
+        result = {MenuItem::kResume, MenuItem::kRetry, MenuItem::kVideo, MenuItem::kAudio, MenuItem::kPlay,
                   MenuItem::kColors, MenuItem::kOverlay, MenuItem::kControls,
-                  MenuItem::kOptions, MenuItem::kSaveState};
-        if (state_available_) {
-            result.push_back(MenuItem::kLoadState);
+                  MenuItem::kOptions, MenuItem::kSaveState, MenuItem::kLoadState,
+                  MenuItem::kReplays, MenuItem::kReset, MenuItem::kExit};
+        if (!random_run_.empty()) {
+            result.insert(result.begin() + 2, {MenuItem::kSameCode, MenuItem::kNewCode,
+                                               MenuItem::kEndRandom});
         }
-        result.insert(result.end(), {MenuItem::kReset, MenuItem::kExit});
         break;
     case MenuPage::kPlay:
-        result = {MenuItem::kStageSelect, MenuItem::kBossPractice, MenuItem::kScoreAttack,
-                  MenuItem::kTimeAttack, MenuItem::kZankiMode, MenuItem::kSoundTest,
-                  MenuItem::kBack};
+        result = {MenuItem::kStageSelect, MenuItem::kBossPractice};
+        if (settings.can_shuffle) {
+            result.insert(result.end(), {MenuItem::kBossRush, MenuItem::kRandom});
+        }
+        result.insert(result.end(), {MenuItem::kScoreAttack, MenuItem::kTimeAttack,
+                                     MenuItem::kZankiMode, MenuItem::kSoundTest, MenuItem::kBack});
         break;
     case MenuPage::kOptions:
         result = {MenuItem::kIntro, MenuItem::kLogoScreen, MenuItem::kOpenLastMode,
-                  MenuItem::kNoSlowdown, MenuItem::kInfiniteLives, MenuItem::kHitboxes,
-                  MenuItem::kUnusedEnemies, MenuItem::kLook, MenuItem::kLogging, MenuItem::kBack};
+                  MenuItem::kNoSlowdown, MenuItem::kInfiniteLives, MenuItem::kAssists,
+                  MenuItem::kHitboxes,
+                  MenuItem::kUnusedEnemies, MenuItem::kLook, MenuItem::kLogging,
+                  MenuItem::kManual, MenuItem::kBack};
+        break;
+    case MenuPage::kManual: // only its pages
+        result = {MenuItem::kBack};
+        break;
+    case MenuPage::kAssists:
+        result = {MenuItem::kAutofire, MenuItem::kBulletSpeed, MenuItem::kSmallShip, MenuItem::kBack};
+        break;
+    case MenuPage::kReplays:
+        if (settings.can_save_replay) {
+            result.push_back(MenuItem::kSaveReplay);
+        }
+        if (!settings.replay_titles.empty()) {
+            result.insert(result.end(), {MenuItem::kReplay, MenuItem::kWatchReplay});
+        }
+        result.push_back(MenuItem::kBack);
+        break;
+    case MenuPage::kRandom:
+        result = {MenuItem::kRandomKind, MenuItem::kRandomCode};
+        if (settings.can_type) {
+            result.push_back(MenuItem::kTypeCode);
+        }
+        if (settings.random_kind != RandomKind::kToday) {
+            result.insert(result.end(), {MenuItem::kShuffleEnemies, MenuItem::kShuffleStages,
+                                         MenuItem::kShuffleBosses, MenuItem::kShuffleMusic,
+                                         MenuItem::kShuffleColors});
+        }
+        result.insert(result.end(), {MenuItem::kInfiniteLives, MenuItem::kStartGame, MenuItem::kBack});
         break;
     case MenuPage::kUnusedEnemies:
         result = {MenuItem::kEnemy00, MenuItem::kEnemy3E, MenuItem::kBack};
@@ -771,8 +831,16 @@ std::vector<MenuItem> OptionsMenu::items(const Settings& settings) const {
         if (settings.overlay_look.boxes != BoxStyle::kNone) {
             result.insert(result.end(), {MenuItem::kBoxShape, MenuItem::kBoxColor,
                                          MenuItem::kFrameWidth});
+            if (settings.overlay_look.frame > 0) {
+                result.push_back(MenuItem::kFrameStyle);
+            }
         }
-        result.insert(result.end(), {MenuItem::kFrameColor, MenuItem::kBack});
+        result.push_back(MenuItem::kFrameColor);
+        if (settings.overlay_look.boxes != BoxStyle::kNone && settings.overlay_look.frame > 0
+            && two_colors(settings.overlay_look.frame_style)) {
+            result.push_back(MenuItem::kFrameColor2);
+        }
+        result.push_back(MenuItem::kBack);
         break;
     case MenuPage::kArrange:
         result = {MenuItem::kBack}; // the rest is in arrange()
@@ -780,7 +848,16 @@ std::vector<MenuItem> OptionsMenu::items(const Settings& settings) const {
     case MenuPage::kOverlayPart: {
         result = {MenuItem::kPlace};
         const OverlayItem& item = settings.overlay.item(part_);
-        if (item.place != Place::kOff) {
+        if (part_ == OverlayPart::kMusic) {
+            result.push_back(MenuItem::kMusicWidth);
+        }
+        if (item.place != Place::kOff && part_ == OverlayPart::kMessage) {
+            result.insert(result.end(), {MenuItem::kMessageIn, MenuItem::kMessageOut,
+                                         MenuItem::kPartSize, MenuItem::kMovePart});
+            if (item.pinned) {
+                result.push_back(MenuItem::kPutBack);
+            }
+        } else if (item.place != Place::kOff) {
             result.insert(result.end(), {MenuItem::kOrder, MenuItem::kJoin, MenuItem::kPartSize,
                                          MenuItem::kMovePart});
             if (settings.overlay.item(settings.overlay.leader(part_)).pinned) {
@@ -825,7 +902,10 @@ std::vector<MenuItem> OptionsMenu::items(const Settings& settings) const {
         break;
     case MenuPage::kStageSelect:
     case MenuPage::kBossPractice:
-        result = {page_ == MenuPage::kStageSelect ? MenuItem::kStage : MenuItem::kBoss};
+    case MenuPage::kBossRush:
+        if (page_ != MenuPage::kBossRush) {
+            result = {page_ == MenuPage::kStageSelect ? MenuItem::kStage : MenuItem::kBoss};
+        }
         if (page_ == MenuPage::kStageSelect && part_count(settings.boot.stage) > 0) {
             result.push_back(MenuItem::kPart);
         }
@@ -889,6 +969,10 @@ void OptionsMenu::back(Settings& settings) {
         return;
     }
     if (page_ == MenuPage::kArrange) {
+        if (joining_) {
+            end_join(settings, false);
+            return;
+        }
         if (carrying_) {
             carrying_ = false; // put it back where it was
             settings.overlay = start_;
@@ -927,6 +1011,9 @@ void OptionsMenu::back(Settings& settings) {
         : page_ == MenuPage::kOverlayText ? MenuItem::kOverlayText
         : page_ == MenuPage::kPadButtons ? MenuItem::kPadButtons
         : page_ == MenuPage::kUnusedEnemies ? MenuItem::kUnusedEnemies
+        : page_ == MenuPage::kAssists ? MenuItem::kAssists
+        : page_ == MenuPage::kManual ? MenuItem::kManual
+        : page_ == MenuPage::kReplays ? MenuItem::kReplays
         : page_ == MenuPage::kLook ? MenuItem::kLook : MenuItem::kControls;
     show(window != nullptr ? MenuPage::kPlay
          : page_ == MenuPage::kMusic ? MenuPage::kAudio
@@ -937,7 +1024,8 @@ void OptionsMenu::back(Settings& settings) {
          : page_ == MenuPage::kPadButtons ? MenuPage::kControls
          : page_ == MenuPage::kOverlayPart || page_ == MenuPage::kOverlayText
              ? MenuPage::kOverlay
-         : page_ == MenuPage::kLook || page_ == MenuPage::kUnusedEnemies
+         : page_ == MenuPage::kLook || page_ == MenuPage::kUnusedEnemies || page_ == MenuPage::kAssists
+                 || page_ == MenuPage::kManual
              ? MenuPage::kOptions : MenuPage::kMain, 0);
     const std::vector<MenuItem> visible = items(settings);
     selected_ = static_cast<int>(
@@ -946,6 +1034,11 @@ void OptionsMenu::back(Settings& settings) {
 
 MenuAction OptionsMenu::start(Settings& settings, StartMode mode) {
     settings.boot.mode = mode;
+    if (mode == StartMode::kRandom) {
+        settings.boot.random = settings.random_kind == RandomKind::kToday ? code_of_today()
+            : settings.random_kind == RandomKind::kNew ? new_random_code(settings.boot.random)
+                                                       : settings.boot.random;
+    }
     close();
     return MenuAction::kStartGame;
 }
@@ -1014,38 +1107,108 @@ void OptionsMenu::resize(Settings& settings, int direction) {
     if (item.place == Place::kOff) {
         return;
     }
-    const int size = item.size > 0 ? item.size : static_cast<int>(settings.overlay_size) + 1;
+    const int usual = static_cast<int>(settings.overlay_size) + (part_ == OverlayPart::kMessage ? 2 : 1);
+    const int size = item.size > 0 ? item.size : usual;
     item.size = std::clamp(size + direction, 1, static_cast<int>(OverlaySize::kCount));
 }
 
-void OptionsMenu::join(Settings& settings, const Neighbor* neighbor) {
-    const OverlayPart last = settings.overlay.last(part_);
-    if (last != part_) {
-        OverlayItem& item = settings.overlay.item(last);
-        item.joined = item.joined == Join::kBelow ? Join::kBeside : Join::kNo;
-        const OverlayItem& first = settings.overlay.item(part_);
-        if (item.joined == Join::kNo && first.pinned) { // it goes next to the box
-            constexpr int kNext = 26;
-            item.pinned = true;
-            item.x = first.x;
-            item.y = first.y + (first.place <= Place::kTopRight ? kNext : -kNext);
+void OptionsMenu::start_join(const Settings& settings) {
+    if (part_ == OverlayPart::kMessage || settings.overlay.item(part_).place == Place::kOff) {
+        return;
+    }
+    joining_ = true;
+    join_found_ = side_chosen_ = false;
+    join_part_ = part_;
+    before_join_ = settings.overlay;
+    line_before_join_ = settings.status_line;
+    status_before_join_ = settings.status_before;
+}
+
+void OptionsMenu::show_join(Settings& settings) {
+    settings.overlay = before_join_;
+    settings.status_line = line_before_join_;
+    settings.status_before = status_before_join_;
+    if (join_found_) {
+        const bool in_front = join_side_ == Side::kAbove || join_side_ == Side::kLeft;
+        const bool below = join_side_ == Side::kBelow || join_side_ == Side::kAbove;
+        const bool was_there = uses_status_line(settings);
+        settings.overlay.attach(join_part_, join_other_, below ? Join::kBelow : Join::kBeside,
+                                in_front);
+        if (uses_status_line(settings) || was_there) {
+            follow_status_line(settings);
         }
+    }
+    part_ = settings.overlay.leader(join_part_);
+}
+
+void OptionsMenu::join_with(Settings& settings, OverlayPart other, Side side) {
+    if (!joining_) {
         return;
     }
-    if (neighbor == nullptr) {
+    join_found_ = true;
+    join_other_ = other;
+    join_side_ = side_chosen_ ? join_side_ : side;
+    show_join(settings);
+}
+
+void OptionsMenu::turn_join(Settings& settings) {
+    if (joining_ && join_found_) {
+        side_chosen_ = true;
+        join_side_ = step_enum(join_side_, 1);
+        show_join(settings);
+    }
+}
+
+void OptionsMenu::take_out(Settings& settings, const Area& from, const Area& screen) {
+    const OverlayPart gone = before_join_.last(join_part_);
+    if (!joining_ || gone == before_join_.leader(join_part_)) {
         return;
     }
-    carrying_ = false;
-    if (neighbor->first) {
-        settings.overlay.join(part_, neighbor->part, neighbor->how);
-        part_ = settings.overlay.leader(part_);
-    } else {
-        settings.overlay.join(neighbor->part, part_, neighbor->how);
+    join_found_ = false;
+    show_join(settings);
+    joining_ = false;
+    if (!carrying_) {
+        carrying_ = true;
+        start_ = settings.overlay;
+        start_line_ = settings.status_line;
+        start_before_ = settings.status_before;
     }
+    settings.overlay.take_out(join_part_);
+    part_ = gone;
+    put(settings, from, screen);
+}
+
+void OptionsMenu::end_join(Settings& settings, bool keep) {
+    if (!keep) {
+        join_found_ = false;
+        show_join(settings);
+    }
+    joining_ = false;
+    if (keep && join_found_ && carrying_) {
+        carrying_ = false;
+        if (arrange_from_part_) {
+            back(settings);
+        }
+    }
+}
+
+std::string OptionsMenu::join_text() const {
+    const std::string name = label(item_for(join_part_));
+    if (!join_found_) {
+        return name;
+    }
+    const char* const side = join_side_ == Side::kBelow ? " BELOW "
+        : join_side_ == Side::kRight ? " TO THE RIGHT OF "
+        : join_side_ == Side::kAbove ? " ABOVE " : " TO THE LEFT OF ";
+    return name + side + label(item_for(join_other_));
 }
 
 MenuAction OptionsMenu::activate(Settings& settings) {
     if (page_ == MenuPage::kArrange) {
+        if (joining_) {
+            end_join(settings, true);
+            return MenuAction::kNone;
+        }
         if (settings.overlay.item(part_).place != Place::kOff) {
             carrying_ = !carrying_;
             start_ = settings.overlay;
@@ -1110,6 +1273,34 @@ MenuAction OptionsMenu::activate(Settings& settings) {
     case MenuItem::kUnusedEnemies:
         show(MenuPage::kUnusedEnemies, 0);
         return MenuAction::kNone;
+    case MenuItem::kManual:
+        show(MenuPage::kManual, 0);
+        return MenuAction::kNone;
+    case MenuItem::kAssists:
+        show(MenuPage::kAssists, 0);
+        return MenuAction::kNone;
+    case MenuItem::kReplays:
+        settings.replay = 0;
+        show(MenuPage::kReplays, 0);
+        return MenuAction::kNone;
+    case MenuItem::kRetry:
+        close();
+        return MenuAction::kRetry;
+    case MenuItem::kEndRandom:
+        close();
+        return MenuAction::kEndRandom;
+    case MenuItem::kSameCode:
+        close();
+        return MenuAction::kSameCode;
+    case MenuItem::kNewCode:
+        close();
+        return MenuAction::kNewCode;
+    case MenuItem::kSaveReplay:
+        close();
+        return MenuAction::kSaveReplay;
+    case MenuItem::kWatchReplay:
+        close();
+        return MenuAction::kWatchReplay;
     case MenuItem::kVideo:
         show(MenuPage::kVideo, 0);
         return MenuAction::kNone;
@@ -1148,6 +1339,9 @@ MenuAction OptionsMenu::activate(Settings& settings) {
         close();
         return MenuAction::kSaveState;
     case MenuItem::kLoadState:
+        if (settings.state_titles[static_cast<std::size_t>(settings.state_slot)].empty()) {
+            return MenuAction::kNone;
+        }
         close();
         return MenuAction::kLoadState;
     case MenuItem::kReset:
@@ -1172,6 +1366,10 @@ void OptionsMenu::adjust(Settings& settings, int direction) {
         *checked = !*checked;
         return;
     }
+    if (const std::uint32_t bit = random_part(item); bit != 0u) {
+        settings.boot.random ^= bit;
+        return;
+    }
     if (const int part = overlay_part(item); part >= 0) {
         step_place(settings, static_cast<OverlayPart>(part), direction);
         return;
@@ -1191,6 +1389,24 @@ void OptionsMenu::adjust(Settings& settings, int direction) {
     switch (item) {
     case MenuItem::kPadDefaults:
         settings.pad_map = kDefaultPadMap;
+        break;
+    case MenuItem::kBulletSpeed:
+        settings.bullet_speed = step_int(settings.bullet_speed, direction, 0, kBulletSpeeds - 1, 1);
+        break;
+    case MenuItem::kSaveState:
+    case MenuItem::kLoadState:
+        settings.state_slot = step_int(settings.state_slot, direction, 0, kStateSlots - 1, 1);
+        break;
+    case MenuItem::kReplay:
+        settings.replay = step_int(settings.replay, direction, 0,
+                                   static_cast<int>(settings.replay_titles.size()) - 1, 1);
+        break;
+    case MenuItem::kRandomKind:
+        settings.random_kind = step_enum(settings.random_kind, direction);
+        break;
+    case MenuItem::kRandomCode:
+        settings.boot.random = new_random_code(settings.boot.random);
+        settings.random_kind = RandomKind::kCode;
         break;
     case MenuItem::kPictureSide:
         settings.picture_side = step_enum(settings.picture_side, direction);
@@ -1218,6 +1434,18 @@ void OptionsMenu::adjust(Settings& settings, int direction) {
         break;
     case MenuItem::kBoxShape:
         settings.overlay_look.shape = step_enum(settings.overlay_look.shape, direction);
+        break;
+    case MenuItem::kFrameStyle:
+        settings.overlay_look.frame_style = step_enum(settings.overlay_look.frame_style, direction);
+        break;
+    case MenuItem::kMusicWidth:
+        settings.music_width = step_int(settings.music_width, direction, 0, kMusicWidthCount - 1, 1);
+        break;
+    case MenuItem::kMessageIn:
+        settings.message_in = step_enum(settings.message_in, direction);
+        break;
+    case MenuItem::kMessageOut:
+        settings.message_out = step_enum(settings.message_out, direction);
         break;
     case MenuItem::kFrameWidth:
         settings.overlay_look.frame =
@@ -1335,8 +1563,8 @@ void OptionsMenu::adjust(Settings& settings, int direction) {
         break;
     case MenuItem::kJoin: {
         if (settings.overlay.before(part_) != part_) {
-            Join& joined = settings.overlay.item(part_).joined;
-            joined = step_enum(joined, direction);
+            settings.overlay.set_joined(
+                part_, step_enum(settings.overlay.item(part_).joined, direction));
         }
         break;
     }
@@ -1382,7 +1610,10 @@ void OptionsMenu::adjust(Settings& settings, int direction) {
     }
 }
 
-const char* OptionsMenu::title() const {
+std::string OptionsMenu::title() const {
+    if (page_ == MenuPage::kMain && !random_run_.empty()) {
+        return "RANDOM GAME  " + random_run_;
+    }
     switch (page_) {
     case MenuPage::kMain: return "RECCA - PAUSED";
     case MenuPage::kVideo: return "VIDEO";
@@ -1408,6 +1639,11 @@ const char* OptionsMenu::title() const {
     case MenuPage::kScoreAttack: return "SCORE ATTACK";
     case MenuPage::kTimeAttack: return "TIME ATTACK";
     case MenuPage::kZankiMode: return "ZANKI MODE";
+    case MenuPage::kRandom: return "RANDOM GAME";
+    case MenuPage::kBossRush: return "BOSS RUSH";
+    case MenuPage::kReplays: return "REPLAYS";
+    case MenuPage::kAssists: return "ASSISTS";
+    case MenuPage::kManual: return "MANUAL";
     }
     return "?";
 }
@@ -1429,6 +1665,29 @@ const char* OptionsMenu::label(MenuItem item) const {
     case MenuItem::kScoreAttack: return "SCORE ATTACK";
     case MenuItem::kTimeAttack: return "TIME ATTACK";
     case MenuItem::kZankiMode: return "ZANKI MODE";
+    case MenuItem::kRandom: return "RANDOM GAME";
+    case MenuItem::kBossRush: return "BOSS RUSH";
+    case MenuItem::kRandomKind: return "WHICH GAME";
+    case MenuItem::kRandomCode: return "CODE";
+    case MenuItem::kTypeCode: return "ENTER A CODE";
+    case MenuItem::kEndRandom: return "BACK TO THE NORMAL GAME";
+    case MenuItem::kShuffleEnemies: return "OTHER ENEMIES";
+    case MenuItem::kShuffleStages: return "OTHER STAGE ORDER";
+    case MenuItem::kShuffleBosses: return "OTHER BOSSES";
+    case MenuItem::kShuffleMusic: return "OTHER MUSIC";
+    case MenuItem::kShuffleColors: return "OTHER COLORS";
+    case MenuItem::kRetry: return "RETRY";
+    case MenuItem::kSameCode: return "SAME CODE FROM THE START";
+    case MenuItem::kNewCode: return "TRY A NEW CODE";
+    case MenuItem::kReplays: return "REPLAYS";
+    case MenuItem::kSaveReplay: return "SAVE THIS GAME";
+    case MenuItem::kReplay: return "REPLAY";
+    case MenuItem::kWatchReplay: return "WATCH IT";
+    case MenuItem::kAssists: return "ASSISTS";
+    case MenuItem::kManual: return "MANUAL";
+    case MenuItem::kAutofire: return "AUTOFIRE";
+    case MenuItem::kBulletSpeed: return "ENEMY SHOTS";
+    case MenuItem::kSmallShip: return "SMALL HIT BOX";
     case MenuItem::kSoundTest: return "SOUND TEST";
     case MenuItem::kTimeLimit: return "SCORE GOAL";
     case MenuItem::kIntro: return "ORIGINAL INTRO";
@@ -1457,6 +1716,12 @@ const char* OptionsMenu::label(MenuItem item) const {
     case MenuItem::kOption: return "OPTIONS";
     case MenuItem::kHitboxes: return "SHOW HIT BOXES";
     case MenuItem::kBossHealth: return "BOSS";
+    case MenuItem::kMessage: return "MESSAGES";
+    case MenuItem::kMessageIn: return "COMES IN";
+    case MenuItem::kMessageOut: return "GOES OUT";
+    case MenuItem::kMusicWidth: return "WIDTH";
+    case MenuItem::kFrameStyle: return "FRAME STYLE";
+    case MenuItem::kFrameColor2: return "FRAME COLOR 2";
     case MenuItem::kBeside: return "BESIDE THE GAME";
     case MenuItem::kBoxShape: return "SHAPE";
     case MenuItem::kFrameWidth: return "FRAME";
@@ -1559,7 +1824,29 @@ std::string OptionsMenu::value(const Settings& settings, MenuItem item) const {
     if (const int* const color = overlay_color(const_cast<Settings&>(settings), item)) {
         return *color == 0 ? "THEME" : kOverlayColors[*color - 1].name;
     }
+    if (const std::uint32_t bit = random_part(item); bit != 0u) {
+        return checkbox((settings.boot.random & bit) != 0u);
+    }
     switch (item) {
+    case MenuItem::kSaveState:
+    case MenuItem::kLoadState: {
+        const std::string& saved = settings.state_titles[static_cast<std::size_t>(settings.state_slot)];
+        return std::to_string(settings.state_slot + 1) + ": " + (saved.empty() ? "EMPTY" : saved);
+    }
+    case MenuItem::kReplay:
+        return settings.replay_titles.empty() ? "-"
+            : settings.replay_titles[static_cast<std::size_t>(settings.replay)];
+    case MenuItem::kBulletSpeed:
+        return settings.bullet_speed == 0 ? "NORMAL SPEED"
+            : settings.bullet_speed == 1 ? "75% SPEED" : "50% SPEED";
+    case MenuItem::kRandomKind:
+        return settings.random_kind == RandomKind::kNew ? "A NEW ONE"
+            : settings.random_kind == RandomKind::kToday ? "TODAY'S GAME" : "THIS CODE";
+    case MenuItem::kRandomCode:
+        return settings.random_kind == RandomKind::kToday ? random_code_text(code_of_today())
+            : settings.random_kind == RandomKind::kCode ? random_code_text(settings.boot.random)
+            : (settings.boot.random & kRandomBits) == 0u ? "-"
+                                                         : random_code_text(settings.boot.random) + " (LAST)";
     case MenuItem::kMusicFolder: return fit_name(choice_title({settings.music_rules.folder, 0}), kFileChars);
     case MenuItem::kAtEnd: return settings.music_rules.another ? "ANOTHER ONE" : "THE SAME AGAIN";
     case MenuItem::kPictureSide:
@@ -1573,6 +1860,12 @@ std::string OptionsMenu::value(const Settings& settings, MenuItem item) const {
     case MenuItem::kOption: return option_name(settings.boot.option);
     case MenuItem::kBoxShape: return shape_name(settings.overlay_look.shape);
     case MenuItem::kFrameWidth: return strength(settings.overlay_look.frame);
+    case MenuItem::kFrameStyle: return frame_style_name(settings.overlay_look.frame_style);
+    case MenuItem::kMessageIn: return message_motion_name(settings.message_in);
+    case MenuItem::kMessageOut: return message_motion_name(settings.message_out);
+    case MenuItem::kMusicWidth:
+        return settings.music_width == 0 ? "THE WHOLE NAME"
+            : std::to_string(kMusicWidths[settings.music_width]) + " LETTERS";
     case MenuItem::kOutline: return strength(settings.overlay_look.outline);
     case MenuItem::kOverlayFont: return kFaceNames[settings.overlay_font];
     case MenuItem::kPartSize: {
@@ -1687,6 +1980,50 @@ const char* OptionsMenu::help(const Settings& settings) const {
     case MenuItem::kScoreAttack: return "THE BEST SCORE IN TWO MINUTES";
     case MenuItem::kTimeAttack: return "AGAINST THE CLOCK, 5 MINUTES AT MOST";
     case MenuItem::kZankiMode: return "HIDDEN MODE: START WITH 50 LIVES";
+    case MenuItem::kRandom: return "OTHER ENEMIES, STAGES AND BOSSES, BY A CODE";
+    case MenuItem::kBossRush: return "ALL 12 BOSSES IN A ROW, AGAINST THE CLOCK";
+    case MenuItem::kRandomKind: return "TODAY'S GAME IS THE SAME FOR EVERYBODY";
+    case MenuItem::kRandomCode:
+        return settings.can_type ? "THE SAME CODE IS THE SAME GAME.   LEFT, RIGHT: A NEW ONE"
+                                 : "SAME CODE, SAME GAME.  LEFT, RIGHT: NEW";
+    case MenuItem::kShuffleEnemies: return "OTHER ENEMIES FROM THE SAME SIDE IN EACH WAVE";
+    case MenuItem::kShuffleStages: return "STAGES AND AREAS MIXED, STAGE 4 AND AREA 7 LAST";
+    case MenuItem::kShuffleBosses: return "ALL BUT THE FINAL BOSS CHANGE PLACES";
+    case MenuItem::kShuffleMusic: return "THE STAGES' MUSIC CHANGES PLACES";
+    case MenuItem::kShuffleColors: return "BACKGROUND AND SPRITES IN OTHER COLORS";
+    case MenuItem::kStartGame: {
+        if (settings.records == nullptr) {
+            return "LEAVES THE CURRENT GAME";
+        }
+        const std::uint32_t code = settings.random_kind == RandomKind::kToday ? code_of_today()
+                                                                              : settings.boot.random;
+        if (page_ == MenuPage::kBossRush && settings.records->rush_time(settings.boot) > 0u) {
+            help_text_ = "BEST TIME WITH THIS SHIP: " + time_text(settings.records->rush_time(settings.boot));
+            return help_text_.c_str();
+        }
+        if (page_ == MenuPage::kRandom && settings.random_kind != RandomKind::kNew
+            && settings.records->random_score(code) > 0u) {
+            help_text_ = "BEST SCORE WITH THIS CODE: " + std::to_string(settings.records->random_score(code));
+            return help_text_.c_str();
+        }
+        return "LEAVES THE CURRENT GAME";
+    }
+    case MenuItem::kRetry: return "BACK TO THE START OF THIS STAGE, BOSS OR PART";
+    case MenuItem::kTypeCode:
+        return settings.typed_wrong ? "THAT WAS NOT A CODE.  IT HAS 6 LETTERS AND DIGITS"
+                                    : "FROM A FRIEND.  IT SETS ALL OF THE CHOICES BELOW, TOO";
+    case MenuItem::kEndRandom: return "THE TITLE SCREEN, WITHOUT ANYTHING RANDOM";
+    case MenuItem::kSameCode: return "THE SAME RANDOM GAME ONCE MORE";
+    case MenuItem::kNewCode: return "ANOTHER RANDOM GAME WITH THE SAME CHOICES";
+    case MenuItem::kReplays: return "SAVE THIS GAME AS A REPLAY, OR WATCH ONE";
+    case MenuItem::kSaveReplay: return "FROM ITS START, OR FROM THE LAST RETRY OR LOAD";
+    case MenuItem::kReplay: return "LEFT AND RIGHT: ANOTHER ONE";
+    case MenuItem::kWatchReplay: return "HOLD A OR B TO WATCH IT FASTER";
+    case MenuItem::kManual: return "THE BOOKLET THAT CAME WITH THE GAME";
+    case MenuItem::kAssists: return "AUTOFIRE, SLOWER SHOTS, SMALL HIT BOX";
+    case MenuItem::kAutofire: return "HOLD B TO CHARGE THE BOMB, LET GO TO DROP IT";
+    case MenuItem::kBulletSpeed: return "WITH ASSISTS THE BEST SCORES ARE KEPT APART";
+    case MenuItem::kSmallShip: return "SHOTS HIT ONLY THE MIDDLE OF THE SHIP";
     case MenuItem::kSoundTest: return "HIDDEN SCREEN: ALL MUSIC AND SOUNDS";
     case MenuItem::kTimeLimit: return "BELOW THIS AT 2:00 THE RUN ENDS";
     case MenuItem::kIntro: return "PLAY THE INTRO AT LAUNCH AND AFTER RESET";
@@ -1729,8 +2066,8 @@ const char* OptionsMenu::help(const Settings& settings) const {
     case MenuItem::kBoxColor: return "BEHIND THE TEXT";
     case MenuItem::kFrameColor: return "THE LINE, AND THE MARKS IN A BOX";
     case MenuItem::kListen: return "PLAY THE CHOICE WHILE THIS PAGE IS OPEN";
-    case MenuItem::kSaveState: return "ONE SLOT, KEPT UNTIL YOU EXIT";
-    case MenuItem::kLoadState: return "BACK TO THE SAVED MOMENT";
+    case MenuItem::kSaveState: return "LEFT AND RIGHT: ANOTHER OF THE 8 PLACES";
+    case MenuItem::kLoadState: return "BACK TO THE SAVED MOMENT, ALSO ANOTHER DAY";
     case MenuItem::kReset: return "RESTART FROM POWER-ON";
     case MenuItem::kExit: return "SAVE SETTINGS AND LEAVE";
     case MenuItem::kScaling: return "INTEGER KEEPS ALL PIXELS THE SAME SIZE";
@@ -1789,6 +2126,11 @@ const char* OptionsMenu::help(const Settings& settings) const {
     case MenuItem::kTime:
     case MenuItem::kBossHealth:
     case MenuItem::kButtons: return "LEFT AND RIGHT: PLACE     A: ORDER, JOIN, SIZE, MOVE";
+    case MenuItem::kMessage: return "SUCH AS THE NAME OF THE NEXT TUNE     A: MOTION, SIZE, MOVE";
+    case MenuItem::kMessageIn: return "HOW A MESSAGE APPEARS";
+    case MenuItem::kMessageOut: return "HOW A MESSAGE GOES AWAY";
+    case MenuItem::kMusicWidth: return "A LONGER NAME MOVES THROUGH THE BOX";
+    case MenuItem::kFrameStyle: return "THE LINE AROUND EACH BOX";
     case MenuItem::kLayout: return "A START; CHANGE EACH PART BELOW AS YOU LIKE";
     case MenuItem::kBoxes: return "WHAT IS BEHIND THE TEXT";
     case MenuItem::kLabels: return "SCORE 0001200 OR JUST 0001200";
@@ -1803,7 +2145,7 @@ const char* OptionsMenu::help(const Settings& settings) const {
         return settings.status_line == StatusLine::kCutOff
             ? "BIGGER PICTURE WHILE YOU PLAY, WITH FIT SCREEN"
             : settings.status_line == StatusLine::kCovered
-                ? "A PANEL WITH ROOM FOR THE OVERLAY" : "THE GAME'S OWN, UNDER THE FIELD";
+                ? "HIDDEN, WITH ROOM FOR THE OVERLAY" : "THE GAME'S OWN, UNDER THE FIELD";
     case MenuItem::kOverlaySize: return "SIZE OF THE TEXT";
     case MenuItem::kLogging: return "HOW THE GAME RUNS, IN RECCA.LOG.  OFF: ONLY ERRORS";
     case MenuItem::kLook: return "COLORS AND MOTION OF THIS MENU AND THE OVERLAY";
@@ -1816,7 +2158,7 @@ const char* OptionsMenu::help(const Settings& settings) const {
     case MenuItem::kSwapSprites: return "NEW COLORS FOR SHIPS, SHOTS AND ENEMIES";
     case MenuItem::kVolume: return "EVERYTHING TOGETHER";
     case MenuItem::kPadButtons: return "CHOOSE WHAT EACH BUTTON DOES";
-    case MenuItem::kPadDefaults: return "A, X: A     B, Y: B     L, R: MENU     ZL, ZR: MUSIC";
+    case MenuItem::kPadDefaults: return "L, R: MENU   ZL, ZR: MUSIC   RIGHT STICK: REWIND";
     case MenuItem::kUnusedEnemies: return "TWO ENEMIES THAT NO STAGE USES";
     case MenuItem::kNoPops: return "SOFTER START AND END OF NOTES";
     case MenuItem::kArrange: return "PUT BOXES ANYWHERE, RESIZE AND JOIN THEM";
@@ -1830,7 +2172,6 @@ const char* OptionsMenu::help(const Settings& settings) const {
     case MenuItem::kBoss: return boss_place(settings.boot.boss);
     case MenuItem::kNoSlowdown: return "FULL SPEED IN BUSY SCENES. OFF = NES";
     case MenuItem::kInfiniteLives: return "LIVES NEVER RUN OUT, IN EVERY MODE";
-    case MenuItem::kStartGame: return "LEAVES THE CURRENT GAME";
     case MenuItem::kBack: return "";
     default: break;
     }
@@ -1839,7 +2180,7 @@ const char* OptionsMenu::help(const Settings& settings) const {
 
 bool OptionsMenu::is_checkbox(MenuItem item) {
     Settings settings;
-    return item == MenuItem::kUseMusic || checkbox_setting(settings, item) != nullptr;
+    return item == MenuItem::kUseMusic || random_part(item) != 0u || checkbox_setting(settings, item) != nullptr;
 }
 
 bool OptionsMenu::opens_page(MenuItem item) {
@@ -1855,6 +2196,11 @@ bool OptionsMenu::opens_page(MenuItem item) {
     case MenuItem::kScoreAttack:
     case MenuItem::kTimeAttack:
     case MenuItem::kZankiMode:
+    case MenuItem::kRandom:
+    case MenuItem::kBossRush:
+    case MenuItem::kReplays:
+    case MenuItem::kAssists:
+    case MenuItem::kManual:
     case MenuItem::kFilters:
     case MenuItem::kExperimental:
     case MenuItem::kJukebox:
@@ -1884,8 +2230,10 @@ MenuPicture OptionsMenu::picture(const Settings& settings) const {
     if (const ModeWindow* const window = mode_window(page_)) {
         result.shown = true;
         result.boot.mode = window->mode;
-        const bool ship = window->mode == StartMode::kNormal || window->mode == StartMode::kBossPractice;
-        if (!ship) {
+        if (window->mode == StartMode::kRandom && settings.random_kind == RandomKind::kToday) {
+            result.boot.random = code_of_today();
+        }
+        if (!starts_a_stage(window->mode) || window->mode == StartMode::kRandom) {
             result.boot.weapon = result.boot.option = 0;
         }
     } else if (page_ == MenuPage::kColors) {
@@ -1901,10 +2249,11 @@ MenuPicture OptionsMenu::picture(const Settings& settings) const {
         result.boot.stage = 1;
         result.boot.unused_enemy = selected_item(settings) == MenuItem::kEnemy3E ? 2 : 1;
     }
-    result.overlay = page_ == MenuPage::kOverlay || page_ == MenuPage::kOverlayPart;
+    result.overlay = page_ == MenuPage::kOverlay || page_ == MenuPage::kOverlayPart
+        || page_ == MenuPage::kOverlayText;
     result.arrange = page_ == MenuPage::kArrange;
     result.shown = result.shown || result.overlay;
-    result.live = page_ == MenuPage::kFilters || page_ == MenuPage::kOverlayText;
+    result.live = page_ == MenuPage::kFilters;
     return result;
 }
 

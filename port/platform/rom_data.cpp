@@ -46,13 +46,6 @@ bool write_file(const std::string& path, const u8* data, std::size_t size) {
 
 } // namespace
 
-std::string join_path(const std::string& directory, const std::string& name) {
-    if (directory.empty() || directory.back() == '/') {
-        return directory + name;
-    }
-    return directory + "/" + name;
-}
-
 bool file_exists(const std::string& path) {
     std::FILE* file = std::fopen(path.c_str(), "rb");
     if (file == nullptr) {

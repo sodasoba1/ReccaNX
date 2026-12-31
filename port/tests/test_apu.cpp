@@ -266,24 +266,27 @@ void test_resample_and_status() {
 
 using Writes = std::vector<std::pair<recca::u16, recca::u8>>;
 
-// Half a second of an NSF file whose only code makes these writes.
-std::vector<float> play_writes(unsigned chips, const Writes& writes) {
+// Half a second of an NSF file whose init makes these writes.  play is its other routine.
+std::vector<float> play_writes(unsigned chips, const Writes& writes,
+                               const std::vector<recca::u8>& play_code = {0x60u}, bool pal = false) {
     std::vector<recca::u8> file(recca::NsfHeader::kSize, 0u);
     const recca::u8 magic[] = {'N', 'E', 'S', 'M', 0x1Au, 1u};
     std::copy(std::begin(magic), std::end(magic), file.begin());
     file[0x06] = file[0x07] = 1u;
     file[0x09] = 0x80u;                 // load $8000
     file[0x0B] = 0x80u;                 // init $8000
+    file[0x7A] = pal ? 1u : 0u;
     file[0x7B] = static_cast<recca::u8>(chips);
     for (const auto& write : writes) {  // LDA #value; STA address
         file.insert(file.end(), {0xA9u, write.second, 0x8Du,
                                  static_cast<recca::u8>(write.first),
                                  static_cast<recca::u8>(write.first >> 8u)});
     }
+    file.push_back(0x60u); // RTS
     const std::size_t play = 0x8000u + file.size() - recca::NsfHeader::kSize;
-    file[0x0C] = static_cast<recca::u8>(play); // play is the RTS
+    file[0x0C] = static_cast<recca::u8>(play);
     file[0x0D] = static_cast<recca::u8>(play >> 8u);
-    file.push_back(0x60u);
+    file.insert(file.end(), play_code.begin(), play_code.end());
     const auto player = recca::NsfPlayer::create(file, 1);
     std::vector<float> stereo(2u * 48000u);
     if (player == nullptr) {
@@ -316,6 +319,13 @@ void test_sound_chips() {
         namco.push_back({0xF800u, static_cast<recca::u8>(entry.first)});
         namco.push_back({0x4800u, entry.second});
     }
+    Writes fm; // the instrument of a tune: a carrier alone, without an envelope
+    for (const auto& entry : Writes{{0x00u, 0x21u}, {0x01u, 0x21u}, {0x02u, 0x3Fu}, {0x03u, 0x00u},
+                                    {0x04u, 0xF0u}, {0x05u, 0xF0u}, {0x06u, 0x0Fu}, {0x07u, 0x0Fu},
+                                    {0x10u, 0x22u}, {0x30u, 0x00u}, {0x20u, 0x19u}}) {
+        fm.push_back({0x9010u, static_cast<recca::u8>(entry.first)});
+        fm.push_back({0x9030u, entry.second});
+    }
     Writes disk{{0x4089u, 0x80u}};
     for (unsigned i = 0; i < 64u; ++i) {
         disk.push_back({static_cast<recca::u16>(0x4040u + i), i < 32u ? 63u : 0u});
@@ -341,6 +351,7 @@ void test_sound_chips() {
          {{0xC000u, 7u}, {0xE000u, 0x3Eu}, {0xC000u, 0u}, {0xE000u, 127u}, {0xC000u, 8u},
           {0xE000u, 12u}}, 0.75, 1.0},
         {"Disk System", recca::kChipDiskSystem, disk, 1.9, 2.9},
+        {"VRC7", recca::kChipVrc7, fm, 2.4, 3.6},
     };
     for (const Case& test : cases) {
         const std::vector<float> samples = play_writes(test.chip, test.writes);
@@ -352,6 +363,56 @@ void test_sound_chips() {
         check(peak_amplitude(play_writes(0u, test.writes)) < 0.01,
               "silent when the file does not ask for the chip");
     }
+}
+
+// Tunes that play samples by themselves need the right time, also in a play routine that
+// takes longer than the time between two calls.
+void test_nsf_timing() {
+    // Two loops: LDA #127; STA $4011; LDY #200; DEY; BNE; LDA #0; STA $4011; LDY #200;
+    // DEY; BNE; JMP.  Together 2017 cycles
+    const std::vector<recca::u8> wave{0xA9u, 0x7Fu, 0x8Du, 0x11u, 0x40u, 0xA0u, 200u, 0x88u, 0xD0u, 0xFDu,
+                                      0xA9u, 0x00u, 0x8Du, 0x11u, 0x40u, 0xA0u, 200u, 0x88u, 0xD0u, 0xFDu,
+                                      0x4Cu, 0x01u, 0x80u};
+    const std::vector<float> samples = play_writes(0u, {}, wave);
+    const double pitch = rising_crossing_frequency(samples);
+    std::printf("samples in a long play routine: %.0f Hz\n", pitch);
+    check(close_ratio(pitch, 1789773.0 / 2017.0, 0.005), "a play routine without an end goes on");
+    // The European console is slower, so the same period is a lower note.
+    const Writes note{{0x4015u, 1u}, {0x4000u, 0xBFu}, {0x4001u, 8u}, {0x4002u, 253u}, {0x4003u, 0u}};
+    check(close_ratio(rising_crossing_frequency(play_writes(0u, note, {0x60u}, true)),
+                      1662607.0 / (16.0 * 254.0), 0.02), "files for the European console");
+}
+
+// Channels that cannot be heard are skipped, and still have to be where they would be.
+void test_silent_channels() {
+    const auto play = [](unsigned step) {
+        recca::Apu apu;
+        apu.write(0x4015u, 0x0Fu);
+        apu.write(0x4001u, 0x08u);
+        apu.write(0x4002u, 100u);
+        apu.write(0x4000u, 0xB0u); // no volume yet
+        apu.write(0x4003u, 0x08u);
+        apu.write(0x400Au, 0u); // a triangle at the highest pitch
+        apu.write(0x400Eu, 3u);
+        for (unsigned cycles = 0; cycles < 60000u; cycles += step) {
+            apu.clock_cpu(step);
+        }
+        apu.write(0x4000u, 0xBFu);
+        apu.write(0x400Cu, 0x3Fu);
+        apu.write(0x400Fu, 0x08u);
+        (void)apu.take_samples();
+        for (unsigned cycles = 0; cycles < 60000u; cycles += step) {
+            apu.clock_cpu(step);
+        }
+        return apu.take_samples();
+    };
+    const std::vector<float> whole = play(60000u);
+    const std::vector<float> steps = play(1u);
+    float difference = whole.size() == steps.size() ? 0.0f : 1.0f;
+    for (std::size_t i = 0; i < whole.size() && i < steps.size(); ++i) {
+        difference = std::max(difference, std::fabs(whole[i] - steps[i]));
+    }
+    check(difference < 1e-5f && height(whole) > 0.05, "skipped cycles sound like single ones");
 }
 
 // Pulse 1 on one side and pulse 2 on the other; without options nothing changes.
@@ -482,6 +543,8 @@ int main() {
     test_resample_and_status();
     test_gains();
     test_sound_chips();
+    test_nsf_timing();
+    test_silent_channels();
     test_channel_options();
     test_sound_stage();
     if (failures != 0) {

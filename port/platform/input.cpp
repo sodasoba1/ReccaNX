@@ -44,6 +44,8 @@ const char* pad_action_name(PadAction action) {
     case PadAction::kMenu: return "MENU";
     case PadAction::kPreviousMusic: return "MUSIC BACK";
     case PadAction::kNextMusic: return "NEXT MUSIC";
+    case PadAction::kRewind: return "REWIND";
+    case PadAction::kRetry: return "RETRY";
     case PadAction::kCount: break;
     }
     return "?";

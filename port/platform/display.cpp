@@ -37,12 +37,14 @@ float mean_brightness(const std::uint8_t* pixels, int width, int height) {
 } // namespace
 
 Display::~Display() {
-    for (const Texture& texture : {game_, blended_, scaled_, mask_, half_, quarter_, atlas_, inset_, background_,
+    for (const Texture& texture : {game_, blended_, scaled_, mask_, half_, quarter_, inset_, background_,
                                    turned_}) {
         if (texture.handle != nullptr) {
             SDL_DestroyTexture(texture.handle);
         }
     }
+    forget_pages(true);
+    canvases_.forget();
     if (renderer_ != nullptr) {
         SDL_DestroyRenderer(renderer_);
     }
@@ -304,27 +306,6 @@ void Display::draw_game(const std::uint8_t* game, int game_w, int game_h, Lines 
     }
 }
 
-void Display::draw_canvas(const Canvas& canvas) {
-    const UiAtlas& atlas = canvas.atlas();
-    const std::vector<Canvas::Vertex>& vertices = canvas.vertices();
-    if (vertices.empty()
-        || !prepare(atlas_, SDL_TEXTUREACCESS_STATIC, atlas.width(), atlas.height())) {
-        return;
-    }
-    if (atlas_version_ != atlas.version()) {
-        atlas_version_ = atlas.version();
-        SDL_UpdateTexture(atlas_.handle, nullptr, atlas.rgba().data(), atlas.width() * 4);
-        SDL_SetTextureBlendMode(atlas_.handle, SDL_BLENDMODE_BLEND);
-        SDL_SetTextureScaleMode(atlas_.handle, SDL_ScaleModeLinear);
-    }
-    static_assert(sizeof(Color) == sizeof(SDL_Color), "drawn without a copy");
-    const Canvas::Vertex& first = vertices.front();
-    constexpr int kStride = static_cast<int>(sizeof(Canvas::Vertex));
-    SDL_RenderGeometryRaw(renderer_, atlas_.handle, &first.x, kStride,
-                          reinterpret_cast<const SDL_Color*>(&first.color), kStride, &first.u,
-                          kStride, static_cast<int>(vertices.size()), nullptr, 0, 0);
-}
-
 void Display::draw_turned() {
     target_ = nullptr;
     SDL_SetRenderTarget(renderer_, nullptr);
@@ -346,7 +327,47 @@ void Display::draw_inset(const Inset& inset) {
     SDL_SetTextureBlendMode(inset_.handle, SDL_BLENDMODE_BLEND);
     SDL_SetTextureAlphaMod(inset_.handle, static_cast<Uint8>(inset.opacity * 255.0f));
     SDL_UpdateTexture(inset_.handle, nullptr, inset.rgba, kScreenW * 4);
-    SDL_RenderCopyF(renderer_, inset_.handle, nullptr, &target);
+    const SDL_Rect source{0, inset.first_line, kScreenW, inset.lines};
+    SDL_RenderCopyF(renderer_, inset_.handle, &source, &target);
+}
+
+// A page that is not seen any more makes room for the others.
+void Display::forget_pages(bool all) {
+    for (std::size_t i = 0; i < pages_.size(); ++i) {
+        const bool used = !all && std::any_of(booklet_.begin(), booklet_.end(),
+                                              [i](const Booklet::Mesh& mesh) {
+            return mesh.page >= 0 && static_cast<std::size_t>(mesh.page) == i / 2u
+                && mesh.small == (i % 2u != 0u);
+        });
+        if (!used && pages_[i].handle != nullptr) {
+            SDL_DestroyTexture(pages_[i].handle);
+            pages_[i] = {};
+        }
+    }
+}
+
+void Display::draw_booklet() {
+    forget_pages(false);
+    for (const Booklet::Mesh& mesh : booklet_) {
+        SDL_Texture* texture = nullptr;
+        if (mesh.picture != nullptr) {
+            Texture& page = pages_[static_cast<std::size_t>(mesh.page) * 2u + (mesh.small ? 1u : 0u)];
+            const recca::Image& picture = *mesh.picture;
+            const bool is_new = page.handle == nullptr;
+            if (prepare(page, SDL_TEXTUREACCESS_STATIC, picture.width, picture.height) && is_new) {
+                SDL_UpdateTexture(page.handle, nullptr, picture.rgba.data(), picture.width * 4);
+                SDL_SetTextureScaleMode(page.handle, SDL_ScaleModeLinear);
+                SDL_SetTextureBlendMode(page.handle, SDL_BLENDMODE_BLEND);
+            }
+            texture = page.handle;
+        }
+        SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
+        const Canvas::Vertex& first = mesh.triangles.front();
+        constexpr int kStride = static_cast<int>(sizeof(Canvas::Vertex));
+        SDL_RenderGeometryRaw(renderer_, texture, &first.x, kStride,
+                              reinterpret_cast<const SDL_Color*>(&first.color), kStride, &first.u,
+                              kStride, static_cast<int>(mesh.triangles.size()), nullptr, 0, 0);
+    }
 }
 
 void Display::capture() {
@@ -387,11 +408,21 @@ void Display::present(const std::uint8_t* game, int game_w, int game_h, Lines li
         draw_game(game, game_w, game_h, lines, settings, out_w, out_h);
     }
     if (overlay != nullptr) {
-        draw_canvas(*overlay);
-        if (inset != nullptr) {
+        const std::size_t end = overlay->vertices().size();
+        const std::size_t under = !booklet_.empty() ? std::min(booklet_under_, end)
+            : inset == nullptr ? end : std::min(inset->under, end);
+        canvases_.draw(renderer_, *overlay, 0u, under);
+        if (!booklet_.empty()) {
+            draw_booklet();
+        } else if (inset != nullptr) {
             draw_inset(*inset);
         }
+        canvases_.draw(renderer_, *overlay, under, end);
     }
+    if (booklet_.empty()) {
+        forget_pages(true);
+    }
+    booklet_.clear(); // its pictures can go away now
     if (target_ != nullptr) {
         draw_turned();
     }

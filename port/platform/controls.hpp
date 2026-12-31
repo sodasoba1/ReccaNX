@@ -4,20 +4,13 @@
 #include "platform/input.hpp"
 #include "platform/logger.hpp"
 #include "platform/options.hpp"
+#include "platform/ui_key.hpp"
 
 #include <SDL.h>
 
 #include <vector>
 
 namespace recca::platform {
-
-// Frontend meaning of a key or button press.
-enum class UiKey {
-    kNone, kUp, kDown, kLeft, kRight, kAccept, kBack, kStart, kMenu, kEscape, kQuit,
-    kSmaller, kLarger, kJoin, // on the page that moves the overlay
-    kPageUp, kPageDown,       // in long lists
-    kPreviousMusic, kNextMusic, // in the game
-};
 
 // Keyboard and controllers.  handle_event() keeps the held state for the game
 // and returns what a new press means to the menu and the ROM picker.
@@ -44,9 +37,14 @@ public:
 
     // The directions held now, each -1..1: less than that only for the stick.
     void direction(float& x, float& y) const;
+    // Only the stick, in any direction: -1..1.  False while it rests or the d-pad is used.
+    bool stick(float& x, float& y) const;
 
     // Held NES buttons, without those that ignore_held() blocked.
     u8 game_buttons(const Settings& settings);
+
+    // The button for going back in time is held.
+    bool rewinding() const;
 
     // Ignore every button held now until it is released, so that leaving the
     // menu with a button does not also press it in the game.
@@ -61,6 +59,7 @@ private:
     PadMap map_ = kDefaultPadMap;
     bool swapped_names_ = false;
     bool menu_open_ = false;
+    bool rewind_key_ = false;
     Uint32 pad_buttons_ = 0; // one bit per PadButton
     InputState directions_;  // of the controller's cross
     InputState stick_;

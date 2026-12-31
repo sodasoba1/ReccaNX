@@ -38,9 +38,24 @@ constexpr u16 kDmcRateTable[16] = {
     190, 160, 142, 128, 106, 84, 72, 54,
 };
 
+// The console for Europe has a slower CPU clock, and other tables to make up for it.
+constexpr u16 kPalNoisePeriodTable[16] = {
+    4, 8, 14, 30, 60, 88, 118, 148,
+    188, 236, 354, 472, 708, 944, 1890, 3778,
+};
+
+constexpr u16 kPalDmcRateTable[16] = {
+    398, 354, 316, 298, 276, 236, 210, 198,
+    176, 148, 132, 118, 98, 78, 66, 50,
+};
+
+// Cycles of the frame sequencer's four steps, and of the last one in its longer mode.
+constexpr unsigned kSequence[2][5] = {{7457u, 14913u, 22371u, 29829u, 37281u},
+                                      {8313u, 16627u, 24939u, 33253u, 41565u}};
+
 // Windowed-sinc low-pass for the oversampled signal, cut off at 20 kHz.
 template <std::size_t kTaps>
-std::array<double, kTaps> make_low_pass(double cutoff) {
+std::array<float, kTaps / 2u> make_low_pass(double cutoff) {
     constexpr double kPi = 3.14159265358979323846;
     std::array<double, kTaps> filter{};
     double sum = 0.0;
@@ -53,10 +68,11 @@ std::array<double, kTaps> make_low_pass(double cutoff) {
         filter[tap] = sinc * window;
         sum += filter[tap];
     }
-    for (double& value : filter) {
-        value /= sum;
+    std::array<float, kTaps / 2u> half{}; // the other half is its mirror image
+    for (std::size_t tap = 0; tap < half.size(); ++tap) {
+        half[tap] = static_cast<float>(filter[tap] / sum);
     }
-    return filter;
+    return half;
 }
 
 // How loud each channel is on the left and the right; a centered one is 1.0 on both.
@@ -66,6 +82,8 @@ constexpr double kPan[static_cast<int>(StereoMix::kCount)][Apu::kChannels][2] = 
     {{1.4, 0.0}, {0.0, 1.4}, {1.4, 0.0}, {0.0, 1.4}, {1.0, 1.0}},
     {{1.4, 0.0}, {1.4, 0.0}, {0.0, 1.4}, {0.0, 1.4}, {0.0, 1.4}},
 };
+
+constexpr double kPalClockRatio = 1789773.0 / 1662607.0;
 
 // The longest time in cycles for which a sliding level counts as constant: one
 // output sample.
@@ -104,6 +122,7 @@ void Apu::power_on() {
     side_.fill(Side{});
     soft_noise_level_ = 0.0;
     volumes_.fill(0.0);
+    mix_known_ = false;
     volumes_move_ = false;
     samples_.clear();
 }
@@ -113,6 +132,7 @@ void Apu::set_prg_reader(std::function<u8(u16)> reader) {
 }
 
 void Apu::write(u16 addr, u8 value) {
+    volumes_move_ = options_.no_pops; // perhaps; follow_volumes() finds out
     switch (addr) {
     case 0x4000u:
     case 0x4004u: {
@@ -299,7 +319,7 @@ void Apu::clock_dmc_timer() {
         --dmc_.timer_counter;
         return;
     }
-    dmc_.timer_counter = kDmcRateTable[dmc_.rate_index];
+    dmc_.timer_counter = dmc_rate();
 
     if (dmc_.bits_remaining == 0 && !dmc_.buffer_empty) {
         dmc_.shift = dmc_.sample_buffer;
@@ -323,40 +343,51 @@ void Apu::clock_dmc_timer() {
     }
 }
 
-void Apu::clock_pulse_timers() {
-    for (PulseChannel& p : pulse_) {
-        if (p.timer_counter == 0u) {
-            p.timer_counter = p.timer;
-            p.duty_step = static_cast<u8>((p.duty_step + 7u) & 0x07u);
-        } else {
-            --p.timer_counter;
-        }
+// Each of these moves one channel on by any number of clocks of its timer.
+
+void Apu::advance_pulse(PulseChannel& channel, unsigned clocks) {
+    if (clocks <= channel.timer_counter) {
+        channel.timer_counter = static_cast<u16>(channel.timer_counter - clocks);
+        return;
+    }
+    const unsigned period = channel.timer + 1u;
+    const unsigned after = clocks - channel.timer_counter - 1u; // the first new step
+    const unsigned steps = 1u + (after < period ? 0u : after / period);
+    channel.timer_counter = static_cast<u16>(channel.timer - (after < period ? after : after % period));
+    channel.duty_step = static_cast<u8>((channel.duty_step + 7u * (steps & 7u)) & 0x07u);
+}
+
+// A silent triangle stops where it is.  Its output keeps that level, so notes start and
+// end without a click.
+bool Apu::triangle_moves() const {
+    return triangle_.length > 0u && triangle_.linear_counter > 0u && triangle_.timer >= 2u;
+}
+
+void Apu::advance_triangle(unsigned clocks) {
+    if (clocks <= triangle_.timer_counter) {
+        triangle_.timer_counter = static_cast<u16>(triangle_.timer_counter - clocks);
+        return;
+    }
+    const unsigned period = triangle_.timer + 1u;
+    const unsigned after = clocks - triangle_.timer_counter - 1u;
+    const unsigned steps = 1u + (after < period ? 0u : after / period);
+    triangle_.timer_counter =
+        static_cast<u16>(triangle_.timer - (after < period ? after : after % period));
+    if (triangle_moves()) {
+        triangle_.step = static_cast<u8>((triangle_.step + steps) & 0x1Fu);
     }
 }
 
-void Apu::clock_triangle_timer() {
-    if (triangle_.timer_counter == 0u) {
-        triangle_.timer_counter = triangle_.timer;
-        // A silent triangle stops where it is.  Its output keeps that level, so
-        // notes start and end without a click.
-        if (triangle_.length > 0u && triangle_.linear_counter > 0u && triangle_.timer >= 2u) {
-            triangle_.step = static_cast<u8>((triangle_.step + 1u) & 0x1Fu);
-        }
-    } else {
-        --triangle_.timer_counter;
-    }
-}
-
-void Apu::clock_noise_timer() {
-    if (noise_.timer_counter <= 1u) {
-        noise_.timer_counter = kNoisePeriodTable[noise_.period_index];
+void Apu::advance_noise(unsigned clocks) {
+    while (clocks >= std::max<unsigned>(noise_.timer_counter, 1u)) {
+        clocks -= std::max<unsigned>(noise_.timer_counter, 1u);
+        noise_.timer_counter =
+            pal_ ? kPalNoisePeriodTable[noise_.period_index] : kNoisePeriodTable[noise_.period_index];
         const unsigned tap = noise_.mode ? 6u : 1u;
-        const unsigned feedback = (noise_.lfsr & 0x01u)
-            ^ ((noise_.lfsr >> tap) & 0x01u);
+        const unsigned feedback = (noise_.lfsr & 0x01u) ^ ((noise_.lfsr >> tap) & 0x01u);
         noise_.lfsr = static_cast<u16>((noise_.lfsr >> 1u) | (feedback << 14u));
-    } else {
-        --noise_.timer_counter;
     }
+    noise_.timer_counter = static_cast<u16>(noise_.timer_counter - clocks);
 }
 
 void Apu::clock_envelope(PulseChannel& channel) {
@@ -448,6 +479,7 @@ void Apu::clock_sweep(PulseChannel& channel, int channel_index) {
 }
 
 void Apu::clock_quarter_frame() {
+    volumes_move_ = options_.no_pops;
     clock_envelope(pulse_[0]);
     clock_envelope(pulse_[1]);
     if (triangle_.linear_reload) {
@@ -512,7 +544,7 @@ u8 Apu::dmc_output() const {
     return dmc_.output_level; // stays after a sample ends
 }
 
-const std::array<double, Apu::kFilterTaps>& Apu::low_pass_filter() {
+const std::array<float, Apu::kFilterTaps / 2u>& Apu::low_pass_filter() {
     static const auto filter =
         make_low_pass<kFilterTaps>(20000.0 / (kSampleRate * static_cast<double>(kOversample)));
     return filter;
@@ -540,6 +572,7 @@ void Apu::set_channel_options(const ChannelOptions& options) {
 }
 
 void Apu::update_side_gains() {
+    mix_known_ = false;
     for (unsigned side = 0; side < side_gain_.size(); ++side) {
         for (unsigned channel = 0; channel < kChannels; ++channel) {
             side_gain_[side][channel] = channel_gain_[channel]
@@ -580,6 +613,10 @@ void Apu::follow_volumes(unsigned cycles) {
                                         static_cast<double>(pulse_volume(pulse_[1], 1)),
                                         static_cast<double>(noise_volume())};
     volumes_move_ = false;
+    if (targets == volumes_) {
+        return;
+    }
+    mix_known_ = false;
     for (std::size_t index = 0; index < targets.size(); ++index) {
         const double distance = targets[index] - volumes_[index];
         if (std::fabs(distance) < 0.01) {
@@ -591,16 +628,9 @@ void Apu::follow_volumes(unsigned cycles) {
     }
 }
 
-Apu::Levels Apu::mix_levels(unsigned cycles) const {
-    // Scale like Mesen's NesSoundMixer (classic nonlinear mix * 4 * 5000,
-    // stored as 16-bit PCM) so captures from both emulators share a level.
-    constexpr double kOutputScale = 4.0 * 5000.0 / 32768.0;
+Apu::Levels Apu::mix_console(unsigned cycles) const {
     constexpr double kNoiseScale = 1.0 / 12241.0;
     constexpr std::array<double, 4> kHighPart{0.125, 0.25, 0.5, 0.75}; // of kDutyTable
-    double extra = 0.0;
-    for (const SoundChip* chip : extra_chips_) {
-        extra += chip->level();
-    }
     std::array<double, 2> pulse{static_cast<double>(pulse_output(pulse_[0], 0)),
                                 static_cast<double>(pulse_output(pulse_[1], 1))};
     const double triangle = triangle_level(cycles) / 8227.0;
@@ -621,22 +651,61 @@ Apu::Levels Apu::mix_levels(unsigned cycles) const {
         const std::array<double, kChannels>& gain = side_gain_[side];
         const double others = triangle * gain[2] + dmc * gain[4];
         double level = mix_pulses(pulse[0] * gain[0] + pulse[1] * gain[1])
-            + mix_others(others + noise * gain[3]) + extra;
+            + mix_others(others + noise * gain[3]);
         if (options_.no_pops) {
             level -= mix_pulses(pulse_middle[0] * gain[0] + pulse_middle[1] * gain[1])
                 + mix_others(others + noise_middle * gain[3]) - mix_others(others);
         }
-        levels[side] = level * kOutputScale;
+        levels[side] = level;
     }
     return levels;
 }
 
+// Everything that the console's own mix depends on while no level is sliding.
+std::uint64_t Apu::mix_key() const {
+    std::uint64_t key = triangle_.step;
+    const auto add = [&key](unsigned value, unsigned bits) { key = (key << bits) | value; };
+    for (unsigned index = 0; index < pulse_.size(); ++index) {
+        const PulseChannel& channel = pulse_[index];
+        const unsigned duty = pulse_duty(channel);
+        add(duty, 2u);
+        add(kDutyTable[duty][channel.duty_step & 0x07u], 1u);
+        add(pulse_volume(channel, static_cast<int>(index)), 4u);
+    }
+    add(noise_volume(), 4u);
+    add(noise_.lfsr & 0x01u, 1u);
+    add(dmc_.output_level, 7u);
+    return key;
+}
+
+// Most events belong to an extra chip or to one channel, so the mix is often still the same.
+const Apu::Levels& Apu::mix_levels(unsigned cycles) {
+    // Scale like Mesen's NesSoundMixer (classic nonlinear mix * 4 * 5000,
+    // stored as 16-bit PCM) so captures from both emulators share a level.
+    constexpr double kOutputScale = 4.0 * 5000.0 / 32768.0;
+    const std::uint64_t key = mix_key();
+    if (!mix_known_ || key != mix_key_ || needs_small_steps()) {
+        console_levels_ = mix_console(cycles);
+        mix_key_ = key;
+        mix_known_ = true;
+    }
+    double extra = 0.0;
+    for (const SoundChip* chip : extra_chips_) {
+        extra += chip->level();
+    }
+    for (unsigned side = 0; side < sides_; ++side) {
+        levels_[side] = (console_levels_[side] + extra) * kOutputScale;
+    }
+    return levels_;
+}
+
 void Apu::clock_frame_sequencer() {
     ++frame_cycle_;
-    const unsigned last = mode5_ ? 37281u : 29829u;
-    if (frame_cycle_ == 7457u || frame_cycle_ == 22371u) {
+    const unsigned* const steps = kSequence[pal_ ? 1 : 0];
+    const unsigned last = steps[mode5_ ? 4 : 3];
+    if (frame_cycle_ == steps[0] || frame_cycle_ == steps[2]) {
         clock_quarter_frame();
-    } else if (frame_cycle_ == 14913u) {
+    } else if (frame_cycle_ == steps[1]) {
         clock_quarter_frame();
         clock_half_frame();
     } else if (frame_cycle_ == last) {
@@ -651,7 +720,8 @@ void Apu::clock_frame_sequencer() {
 }
 
 unsigned Apu::next_sequencer_cycle() const {
-    for (const unsigned step : {7457u, 14913u, 22371u, mode5_ ? 37281u : 29829u}) {
+    const unsigned* const steps = kSequence[pal_ ? 1 : 0];
+    for (const unsigned step : {steps[0], steps[1], steps[2], steps[mode5_ ? 4 : 3]}) {
         if (frame_cycle_ < step) {
             return step - frame_cycle_;
         }
@@ -659,15 +729,34 @@ unsigned Apu::next_sequencer_cycle() const {
     return 1;
 }
 
-// Cycles until the first one that can change the output or a counter reload.
+// Cycles until the first one that can change the output or a sequencer step.  Channels that
+// cannot be heard do not count: many tunes leave one at the highest pitch, where it would
+// have something to do in every cycle.
 unsigned Apu::cycles_to_next_event() const {
     unsigned next = next_sequencer_cycle();
     const unsigned pulse_first = pulse_phase_ != 0u ? 1u : 2u;
-    for (const PulseChannel& p : pulse_) {
-        next = std::min(next, pulse_first + 2u * p.timer_counter);
+    for (unsigned index = 0; index < pulse_.size(); ++index) {
+        const PulseChannel& p = pulse_[index];
+        if (pulse_volume(p, static_cast<int>(index)) == 0u
+            && (!options_.no_pops || volumes_[index] == 0.0)) {
+            continue;
+        }
+        const u8* const duty = kDutyTable[pulse_duty(p)];
+        unsigned clocks = p.timer_counter;
+        for (unsigned step = 7; step > 0u; --step) { // until the wave goes up or down
+            if (duty[(p.duty_step + step) & 0x07u] != duty[p.duty_step & 0x07u]) {
+                break;
+            }
+            clocks += p.timer + 1u;
+        }
+        next = std::min(next, pulse_first + 2u * clocks);
     }
-    next = std::min(next, triangle_.timer_counter + 1u);
-    next = std::min(next, std::max<unsigned>(noise_.timer_counter, 1u));
+    if (triangle_moves()) {
+        next = std::min(next, triangle_.timer_counter + 1u);
+    }
+    if (noise_volume() != 0u || (options_.no_pops && volumes_[2] != 0.0)) {
+        next = std::min(next, std::max<unsigned>(noise_.timer_counter, 1u));
+    }
     if (dmc_playing()) {
         next = std::min(next, std::max<unsigned>(dmc_.timer_counter, 1u));
     }
@@ -677,27 +766,29 @@ unsigned Apu::cycles_to_next_event() const {
     return next;
 }
 
-// Advance through cycles in which every counter only counts down.
-void Apu::skip_quiet_cycles(unsigned cycles) {
+// Move everything on, but not past the next event of the sequencer or of the samples.
+void Apu::skip_cycles(unsigned cycles) {
     const unsigned pulse_clocks = (cycles + pulse_phase_) / 2u;
     pulse_phase_ = (pulse_phase_ + cycles) & 1u;
     for (PulseChannel& p : pulse_) {
-        p.timer_counter = static_cast<u16>(p.timer_counter - pulse_clocks);
+        advance_pulse(p, pulse_clocks);
     }
-    triangle_.timer_counter = static_cast<u16>(triangle_.timer_counter - cycles);
-    noise_.timer_counter = static_cast<u16>(noise_.timer_counter - cycles);
-    dmc_.timer_counter = static_cast<u16>(
-        dmc_.timer_counter - std::min<unsigned>(cycles, dmc_.timer_counter));
+    advance_triangle(cycles);
+    advance_noise(cycles);
+}
+
+void Apu::skip_quiet_cycles(unsigned cycles) {
+    skip_cycles(cycles);
+    // Without a sample its timer goes on, so it may start over in between.
+    const unsigned left = std::max<unsigned>(dmc_.timer_counter, 1u);
+    const unsigned rate = dmc_rate();
+    dmc_.timer_counter =
+        static_cast<u16>(cycles < left ? left - cycles : rate - (cycles - left) % rate);
     frame_cycle_ += cycles;
 }
 
 void Apu::clock_event_cycle() {
-    pulse_phase_ ^= 1u;
-    if (pulse_phase_ == 0u) {
-        clock_pulse_timers();
-    }
-    clock_triangle_timer();
-    clock_noise_timer();
+    skip_cycles(1u);
     clock_dmc_timer();
     clock_frame_sequencer();
 }
@@ -721,8 +812,9 @@ void Apu::advance_extras(unsigned cycles) {
 // Average the mix over each output sample's CPU cycles.
 void Apu::accumulate(const Levels& levels, unsigned cycles) {
     while (cycles > 0u) {
-        const double needed = std::ceil((1.0 - resample_accum_) / resample_step_);
-        const unsigned until_sample = needed > 1.0 ? static_cast<unsigned>(needed) : 1u;
+        const double needed = (1.0 - resample_accum_) * cycles_per_sample_;
+        const auto whole = static_cast<unsigned>(std::max(needed, 0.0));
+        const unsigned until_sample = std::max(whole + (whole < needed ? 1u : 0u), 1u);
         const unsigned count = std::min(cycles, until_sample);
         for (unsigned side = 0; side < sides_; ++side) {
             side_[side].resample_sum += levels[side] * count;
@@ -745,7 +837,8 @@ void Apu::filter_samples() {
     const std::size_t taps = kFilterTaps;
     for (unsigned index = 0; index < sides_; ++index) {
         Side& side = side_[index];
-        const double value = side.resample_sum / static_cast<double>(resample_count_);
+        const auto value =
+            static_cast<float>(side.resample_sum / static_cast<double>(resample_count_));
         side.resample_sum = 0.0;
         side.filter_history[filter_position_] = value;
         side.filter_history[filter_position_ + taps] = value; // so that a window never wraps
@@ -755,13 +848,19 @@ void Apu::filter_samples() {
         return;
     }
     filter_phase_ = 0;
-    const std::array<double, kFilterTaps>& filter = low_pass_filter();
+    const std::array<float, kFilterTaps / 2u>& filter = low_pass_filter();
     for (unsigned index = 0; index < sides_; ++index) {
         Side& side = side_[index];
-        double level = 0.0;
-        for (std::size_t tap = 0; tap < taps; ++tap) {
-            level += filter[tap] * side.filter_history[filter_position_ + tap];
+        // Four sums at a time, which a processor can do at once
+        const float* const first = &side.filter_history[filter_position_];
+        const float* const last = first + taps - 1u;
+        std::array<float, 4> sums{};
+        for (std::size_t tap = 0; tap < filter.size(); tap += 4u) {
+            for (std::size_t lane = 0; lane < 4u; ++lane) {
+                sums[lane] += filter[tap + lane] * (first[tap + lane] + *(last - tap - lane));
+            }
         }
+        const double level = static_cast<double>((sums[0] + sums[1]) + (sums[2] + sums[3]));
         // AC-couple the mix; the NES output stage and Mesen's blip buffer
         // both remove the DC offset of the nonlinear channel mix.
         constexpr double kDcPole = (511.0 / 512.0) * (511.0 / 512.0);
@@ -794,8 +893,18 @@ void Apu::ramp_gains() {
     }
 }
 
+u16 Apu::dmc_rate() const {
+    return pal_ ? kPalDmcRateTable[dmc_.rate_index] : kDmcRateTable[dmc_.rate_index];
+}
+
+void Apu::set_pal(bool pal) {
+    pal_ = pal;
+    set_rate_scale(1.0);
+}
+
 void Apu::set_rate_scale(double scale) {
-    resample_step_ = kResampleStep * scale;
+    resample_step_ = kResampleStep * scale * (pal_ ? kPalClockRatio : 1.0);
+    cycles_per_sample_ = 1.0 / resample_step_;
 }
 
 void Apu::clock_cpu(unsigned cycles) {

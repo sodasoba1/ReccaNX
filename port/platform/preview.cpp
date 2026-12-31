@@ -11,7 +11,8 @@ PreviewMaker::PreviewMaker(std::function<void()> on_thread_start)
               std::move(on_thread_start)) {}
 
 PreviewMaker::Key PreviewMaker::key(const BootOptions& options) {
-    return {options.mode, options.mode == StartMode::kNormal ? options.stage : 0,
+    return {options.mode, options.mode == StartMode::kNormal ? options.stage
+                : options.mode == StartMode::kRandom ? static_cast<int>(options.random) : 0,
             options.mode == StartMode::kBossPractice ? options.boss : -options.unused_enemy,
             options.mode == StartMode::kNormal ? options.part : 0,
             stage_part(options) != nullptr || options.mode == StartMode::kBossPractice

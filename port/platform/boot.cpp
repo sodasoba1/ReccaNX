@@ -1,6 +1,7 @@
 #include "platform/boot.hpp"
 
 #include "platform/input.hpp"
+#include "platform/random_game.hpp"
 #include "runtime/dispatch.hpp"
 #include "runtime/game_info.hpp"
 
@@ -21,6 +22,8 @@ constexpr std::size_t kLimitPlace = 0x07FBu;    // Time Attack limit: number of 
 constexpr std::size_t kLimitDigit = 0x07FCu;    // and the digit before them, as a tile
 constexpr std::size_t kLivesCode = 0x07FDu;     // kLivesCodeOn = lives never run out
 constexpr std::size_t kWarmMarker = 0x07FFu;    // kWarmValue once the score table exists
+constexpr std::size_t kEnemyPhase = 0x05B1u;    // 32 slots, what an enemy is doing
+constexpr std::uint8_t kSecondQuest = 4u;       // stage number of area 1
 constexpr std::uint8_t kLivesCodeOn = 0xF8u;
 constexpr std::uint8_t kWarmValue = 0x39u;
 
@@ -146,14 +149,6 @@ void start_logo_screen(Machine& machine) {
     }
 }
 
-void write_time_limit(Machine& machine, int step) {
-    const int value = std::clamp(step, 0, kTimeLimitSteps - 1);
-    machine.ram[kLimitPlace] =
-        static_cast<std::uint8_t>(kFirstPlace + value / kDigitsPerPlace);
-    machine.ram[kLimitDigit] =
-        static_cast<std::uint8_t>(kZeroTile + 1 + value % kDigitsPerPlace);
-}
-
 void place_enemy(Machine& machine, const PrgRom& original, std::size_t formation,
                  std::uint8_t enemy, bool on) {
     machine.prg[formation] = on ? std::uint8_t{1} : original[formation];
@@ -180,8 +175,9 @@ void start_mode(Machine& machine, const BootOptions& options, const BootProgress
     const bool practice = options.mode == StartMode::kBossPractice;
     machine.ram[kSelectedMode] = options.mode == StartMode::kScoreAttack ? 1u
         : options.mode == StartMode::kTimeAttack ? 2u : 0u;
-    if (practice || options.mode == StartMode::kNormal) {
-        const int stage = practice ? game::kFights[boss - 1].stage : std::clamp(options.stage, 1, kStageCount);
+    if (starts_a_stage(options.mode)) {
+        const int stage = practice ? game::kFights[boss - 1].stage
+            : options.mode == StartMode::kNormal ? std::clamp(options.stage, 1, kStageCount) : 1;
         machine.ram[kStageIndex] = static_cast<std::uint8_t>(stage - 1);
     }
     run_to_frame(machine, kStartReleased, button_bit(Button::kStart));
@@ -203,7 +199,7 @@ constexpr unsigned kStageFrames[] = {
     800, 800, 500, 800, 600, 700, 500, 1000, 900, 900, 900, 1000,
 };
 constexpr unsigned kBossFrames[] = {
-    200, 300, 500, 500, 200, 600, 500, 500, 200, 900, 400, 900,
+    200, 200, 300, 500, 500, 400, 900, 600, 500, 500, 200, 900,
 };
 static_assert(std::size(kStageFrames) == kStageCount);
 static_assert(std::size(kBossFrames) == kBossCount);
@@ -260,6 +256,10 @@ const char* start_mode_name(StartMode mode) {
         return "BOSS PRACTICE";
     case StartMode::kLogoScreen:
         return "LOGO SCREEN";
+    case StartMode::kRandom:
+        return "RANDOM GAME";
+    case StartMode::kBossRush:
+        return "BOSS RUSH";
     case StartMode::kCount:
         break;
     }
@@ -340,6 +340,11 @@ const StagePart* stage_part(const BootOptions& options) {
     return nullptr;
 }
 
+bool starts_a_stage(StartMode mode) {
+    return mode == StartMode::kNormal || mode == StartMode::kBossPractice
+        || mode == StartMode::kRandom || mode == StartMode::kBossRush;
+}
+
 bool ship_is_ready(const Machine& machine) {
     return machine.frame >= kStageRunning;
 }
@@ -361,33 +366,16 @@ void take_loadout(Machine& machine, const BootOptions& options) {
         ? static_cast<std::uint8_t>(std::min(options.option, kOptionCount) - 1) : std::uint8_t{0};
 }
 
-void boot_game(Machine& machine, const BootOptions& options, const HighScores* scores,
-               const BootProgress& progress) {
-    machine.power_on();
-    machine.no_slowdown = false; // the steps below count on the original timing
-    if (options.mode == StartMode::kIntro) {
-        return;
-    }
+namespace {
 
+// Run a machine without recording anything.
+void run_unseen(Machine& machine, const std::function<void()>& run) {
     // The registers keep updating while nothing is recorded, so the first
     // visible frame starts from the right picture and sound state.
     const bool record_video = std::exchange(machine.record_video, false);
     const bool defer_audio = std::exchange(machine.defer_audio, false);
     const auto input = std::exchange(machine.input_for_frame, nullptr);
-
-    if (options.mode == StartMode::kLogoScreen) {
-        start_logo_screen(machine);
-    } else {
-        run_to_frame(machine, kTitleFrame, 0);
-        write_time_limit(machine, options.time_limit);
-        if (scores != nullptr) {
-            write_high_scores(machine, *scores);
-        }
-        if (options.mode != StartMode::kTitle) {
-            start_mode(machine, options, progress);
-        }
-    }
-
+    run();
     machine.controller_state = 0;
     machine.record_video = record_video;
     machine.defer_audio = defer_audio;
@@ -397,6 +385,73 @@ void boot_game(Machine& machine, const BootOptions& options, const HighScores* s
     (void)machine.apu.take_samples();
 }
 
+} // namespace
+
+void boot_game(Machine& machine, const BootOptions& options, const HighScores* scores,
+               const BootProgress& progress) {
+    machine.power_on();
+    machine.no_slowdown = false; // the steps below count on the original timing
+    if (options.mode == StartMode::kIntro) {
+        return;
+    }
+
+    run_unseen(machine, [&] {
+        if (options.mode == StartMode::kLogoScreen) {
+            start_logo_screen(machine);
+            return;
+        }
+        run_to_frame(machine, kTitleFrame, 0);
+        write_time_limit(machine, options.time_limit);
+        if (scores != nullptr) {
+            write_high_scores(machine, *scores);
+        }
+        if (options.mode != StartMode::kTitle) {
+            start_mode(machine, options, progress);
+        }
+    });
+}
+
+void write_time_limit(Machine& machine, int step) {
+    const int value = std::clamp(step, 0, kTimeLimitSteps - 1);
+    machine.ram[kLimitPlace] =
+        static_cast<std::uint8_t>(kFirstPlace + value / kDigitsPerPlace);
+    machine.ram[kLimitDigit] =
+        static_cast<std::uint8_t>(kZeroTile + 1 + value % kDigitsPerPlace);
+}
+
+bool waits_for_reset(const Machine& machine) {
+    constexpr std::uint8_t kInUse = 0x80u;
+    constexpr std::uint8_t kLastBoss = 0x6Au;
+    constexpr std::uint8_t kTextDone = 3u;
+    if (machine.ram[kStageIndex] != kSecondQuest) {
+        return false;
+    }
+    for (std::size_t slot = 0; slot < static_cast<std::size_t>(kEnemySlots); ++slot) {
+        if ((machine.ram[game::kEnemyFlags + slot] & kInUse) != 0u
+            && machine.ram[game::kEnemyType + slot] == kLastBoss
+            && machine.ram[kEnemyPhase + slot] == kTextDone) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void reset_to_title(Machine& machine) {
+    machine.no_slowdown = false;
+    machine.press_reset();
+    run_unseen(machine, [&machine] {
+        constexpr std::uint32_t kFadeIn = 60u; // the title picture is loaded and visible
+        machine.controller_state = 0;
+        while (machine.pc != game_info().intro_end && machine.frame < kTitleFrame) {
+            run_block(machine);
+            if (machine.apu.pending_samples() > Apu::kSampleRate / 4u) {
+                (void)machine.apu.take_samples();
+            }
+        }
+        run_to_frame(machine, machine.frame + kFadeIn, 0);
+    });
+}
+
 VideoFrame make_preview(const PrgRom& original, const ChrImage& chr, const BootOptions& options,
                         const BootProgress& progress) {
     const auto machine = std::make_unique<Machine>();
@@ -404,6 +459,11 @@ VideoFrame make_preview(const PrgRom& original, const ChrImage& chr, const BootO
     machine->chr = chr;
     place_unused_enemies(*machine, original, options.unused_enemy == 1,
                          options.unused_enemy == 2);
+    if (options.mode == StartMode::kRandom) {
+        shuffle_game(machine->prg, options.random);
+    } else if (options.mode == StartMode::kBossRush) {
+        write_boss_rush(machine->prg);
+    }
     boot_game(*machine, options, nullptr, progress);
 
     const std::uint32_t last = machine->frame + frames_to_play(options);

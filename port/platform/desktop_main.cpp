@@ -86,6 +86,8 @@ int main(int argc, char** argv) {
             options.settings_path = argv[++i];
         } else if (arg == "--scores" && i + 1 < argc) {
             options.scores_path = argv[++i];
+        } else if (arg == "--saves" && i + 1 < argc) {
+            options.saves_directory = argv[++i];
         } else if (arg == "--music" && i + 1 < argc) {
             options.music_directory = argv[++i];
         } else if (arg == "--backgrounds" && i + 1 < argc) {

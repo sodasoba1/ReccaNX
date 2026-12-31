@@ -124,6 +124,13 @@ public:
     std::function<void(Machine&, const VideoFrame&)> on_video_frame;
 
     void power_on();
+    // The console's RESET button: the memory stays as it is.
+    void press_reset();
+    // Everything that the game goes on from, except the program and the graphics.  Call
+    // these between two frames, when all sound is synthesized.  After false the machine is
+    // not usable until the next power_on().
+    std::vector<u8> save_state() const;
+    bool load_state(const u8* data, std::size_t size);
     // PRG bank mapped at a CPU address of $8000 or above (0 below it).
     u8 resolve_bank(u16 addr) const {
         const bool swapped = (bank_select & 0x40u) != 0u;
@@ -213,6 +220,8 @@ public:
 
 private:
     friend struct GameCodeAccess; // checks the layout
+    template <class Io>
+    void visit_state(Io& io);
 
     struct AudioWrite {
         std::uint32_t cycles; // CPU cycles since the previous write

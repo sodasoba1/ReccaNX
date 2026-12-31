@@ -5,7 +5,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace recca::platform {
@@ -61,6 +63,10 @@ public:
 
     // The overlay's font, a number in kFaceNames, from the next begin().
     void set_overlay_face(int face) { overlay_face_ = face; }
+    // See UiAtlas.
+    void set_more_fonts(std::function<std::vector<FontFile>()> find) {
+        atlas_.set_more_fonts(std::move(find));
+    }
     // Start a frame for a screen of this many pixels.
     void begin(int screen_width, int screen_height);
     // The whole screen in layout units.
@@ -79,7 +85,22 @@ public:
     void polygon(const std::vector<Point>& points, const Paint& paint);
     void box(const Area& area, float radius, const Paint& paint);
     void frame(const Area& area, float radius, float thickness, const Paint& paint);
+    // A frame with a color for every place: along goes once around, 0..1, and x and y are the
+    // distance from the left and the top.  step is the distance between two such places.
+    using FrameColor = std::function<Color(float along, float x, float y)>;
+    void frame(const Area& area, float radius, float thickness, float step, const FrameColor& color);
     void line(Point from, Point to, float thickness, Color color);
+    // Slanted lines all over an area.
+    void stripes(const Area& area, float distance, float thickness, Color color);
+    // Text and logos from now on only between these two, until end_clip().
+    void begin_clip(float left, float right);
+    void end_clip();
+    // Make all that was drawn since then larger or smaller around a point of the layer.  Take
+    // mark() before.
+    std::size_t mark() const { return vertices_.size(); }
+    void stretch(std::size_t since, Point center, float across, float down);
+    // The same for a picture of the whole layer: make it fit into an area.
+    void shrink(std::size_t since, const Area& into);
     // Capital letters are centered on middle_y.  Returns the end of the text.
     float text(float x, float middle_y, Font font, const std::string& value, Color color);
     void text_right(float right, float middle_y, Font font, const std::string& value, Color color);
@@ -107,6 +128,9 @@ private:
     static constexpr int kRoundSteps = 6; // for a quarter circle
     int corner_steps_ = kRoundSteps;
     std::vector<Vertex> vertices_;
+    bool clips_ = false;
+    float clip_left_ = 0.0f; // pixels
+    float clip_right_ = 0.0f;
 
     // The points are in pixels, on the shape's edge.
     void fill_outline(const std::vector<Point>& outline, const Paint& paint);

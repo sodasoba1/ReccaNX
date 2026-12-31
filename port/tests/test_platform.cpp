@@ -499,6 +499,44 @@ void test_sound_groups(const std::string& rom_path) {
     using namespace recca::platform;
     const auto image = std::make_unique<RomImage>();
     check(load_rom(rom_path, *image, nullptr) == RomLoadError::kNone, "load ROM for sound");
+    // The ending waits for RESET, which leads to the second quest.
+    {
+        BootOptions ending;
+        ending.mode = StartMode::kNormal;
+        ending.stage = 12;
+        const auto machine = std::make_unique<recca::Machine>();
+        machine->prg = image->prg;
+        machine->chr = image->chr;
+        boot_game(*machine, ending, nullptr);
+        check(!waits_for_reset(*machine), "not before the ending");
+        const std::uint32_t last = machine->frame + 20000u;
+        while (machine->frame < last && !waits_for_reset(*machine)) {
+            recca::run_block(*machine);
+            if (machine->apu.pending_samples() > 10000u) {
+                (void)machine->apu.take_samples();
+            }
+        }
+        check(waits_for_reset(*machine), "TO BE CONTINUED waits for RESET");
+        HighScores before{};
+        HighScores after{};
+        machine->ram[0x7F4] = 0x25u;
+        check(read_high_scores(*machine, before), "scores at the end");
+        reset_to_title(*machine);
+        check(!waits_for_reset(*machine) && machine->ram[0x1B5] == 4u
+                  && read_high_scores(*machine, after) && before == after,
+              "RESET keeps the stage and the scores");
+        const auto press = [&machine](u8 buttons, std::uint32_t frames) {
+            machine->controller_state = buttons;
+            for (const std::uint32_t end = machine->frame + frames; machine->frame < end;) {
+                recca::run_block(*machine);
+            }
+        };
+        press(button_bit(Button::kStart), 20u);
+        press(0, 400u);
+        const int script = machine->ram[0x6F] + machine->ram[0x70] * 0x100;
+        check(script >= 0xAE45 && script < 0xB000, "NORMAL GAME starts with area 1");
+    }
+
     // The loudness of two seconds of stage 1 while firing.
     const auto energy = [&](double music, double effects) {
         const auto machine = std::make_unique<recca::Machine>();
@@ -910,7 +948,7 @@ void test_practice(const std::string& rom_path) {
     boot_game(*stopped, options, nullptr, [&frames] { return ++frames < 10; });
     check(frames == 10 && stopped->prg == image->prg, "the way can be stopped");
     options.mode = StartMode::kBossPractice;
-    options.boss = 8;
+    options.boss = 10;
     const auto boss = start(options);
     check(boss->ram[recca::game::kMainWeapon] == 2u, "weapons for a boss, too");
 

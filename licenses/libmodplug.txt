@@ -1,0 +1,6 @@
+libmodplug, https://modplug-xmms.sourceforge.net
+
+By Olivier Lapicque (sound engine), Kenton Varda, Konstanty Bialkowski, Colin DeVilbiss,
+Markus Fick, Adam Goode, Marco Trillo, Alistair John Strachan, Tyler Montbriand.
+
+The library is in the public domain.

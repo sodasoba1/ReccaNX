@@ -25,6 +25,7 @@ struct AppOptions {
     std::string data_directory;     // first-run extraction folder; empty -> no extraction
     std::string settings_path;      // saved options menu settings; empty -> not saved
     std::string scores_path;        // saved high scores; empty -> not saved
+    std::string saves_directory;    // for saved states, replays and records; empty -> none
     std::string palette_directory;  // .pal files for the menu; empty -> built-in ones only
     std::string music_directory;    // .nsf and .mp3 files that can replace the game's music
     std::string favorites_path;     // the jukebox's favorites; empty -> not saved
@@ -59,9 +60,9 @@ struct AppOptions {
     // Shakes the controllers until the next call, 0..1 for the heavy and the light motor.
     // Returns a line for the log, or nothing.  Without this SDL does it.
     std::function<std::string(float heavy, float light)> vibrate;
-    // Lets the user type a text and returns whether they finished; text has the old one.
-    // Without this the jukebox has no search.
-    std::function<bool(std::string& text)> ask_text;
+    // Lets the user type a text and returns whether they finished; text has the old one and
+    // guide says what it is for.  Without this the jukebox has no search.
+    std::function<bool(std::string& text, const char* guide, int most_letters)> ask_text;
     // The size of the window at the start, instead of scale, when it has to fit a screen.
     std::function<void(int& width, int& height)> window_size;
 };

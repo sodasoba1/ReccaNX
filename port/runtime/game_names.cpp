@@ -1007,7 +1007,7 @@ extern const char kOriginalGameInfo[] =
     "info logo_screen D4C7\n"
     "info formations 11842 1184A\n"
     "info hitboxes 1802C 180AC 1812C 1814C\n"
-    "info fights 996E A098 A343 A346 A39E A62F A712 A75F A7DD B1E3 B485 BFE4\n"
+    "info fights 996E 9A7A A098 A343 A346 A420 A5D9 A62F A712 A75F A7DD BFE4\n"
     "info part 1 989B 9\n"
     "info part 1 98F0 9\n"
     "info part 1 993E 6\n"

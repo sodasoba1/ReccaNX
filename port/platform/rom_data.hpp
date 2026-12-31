@@ -1,6 +1,7 @@
 #ifndef RECCA_PLATFORM_ROM_DATA_HPP
 #define RECCA_PLATFORM_ROM_DATA_HPP
 
+#include "platform/paths.hpp"
 #include "platform/rom.hpp"
 
 #include <string>
@@ -14,8 +15,6 @@ namespace recca::platform {
 // Later runs start from prg.bin and chr.bin.  Nothing here is ever part of
 // the repository or of a built program.
 
-// Join a directory and a file name with exactly one '/'.
-std::string join_path(const std::string& directory, const std::string& name);
 
 bool file_exists(const std::string& path);
 

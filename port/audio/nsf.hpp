@@ -27,6 +27,7 @@ struct NsfHeader {
     double play_seconds = 0.0; // between two calls of play
     std::array<std::uint8_t, 8> banks{};
     bool banked = false;
+    bool pal = false; // only for the European console, which is slower
     std::uint8_t extra_chips = 0; // SoundChipBit
 
     // False when data is not an NSF file.
@@ -57,6 +58,11 @@ private:
     std::vector<std::unique_ptr<SoundChip>> chips_;
     double cycles_due_ = 0.0;
     unsigned silent_cycles_ = 0; // not yet passed on to apu_
+    unsigned stolen_cycles_ = 0; // by the sample channel, from the CPU
+    bool blank_ = false;         // the picture of a console would be over
+    bool endless_init_ = false;  // play interrupts it, then
+    bool in_interrupt_ = false;
+    Cpu6502::Registers interrupted_{};
     std::vector<float> ready_;
     std::size_t ready_used_ = 0;
 
@@ -66,7 +72,9 @@ private:
     bool uses(SoundChipBit chip) const { return (header_.extra_chips & chip) != 0u; }
     void catch_up();
     void select_bank(std::size_t slot, std::uint8_t bank);
-    void run_routine(std::uint16_t addr, unsigned max_cycles);
+    void start(int song);
+    unsigned step_cpu();
+    void run_init(unsigned max_cycles);
     void play_once();
 };
 

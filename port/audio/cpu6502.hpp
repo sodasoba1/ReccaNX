@@ -15,7 +15,7 @@ public:
 
 // Small 6502 interpreter for NSF music.  The game itself never uses it: its code is
 // recompiled.  Decimal mode is missing, like on the NES.  The stable undocumented
-// instructions work; page-crossing cycles are not counted.
+// instructions work.
 class Cpu6502 {
 public:
     explicit Cpu6502(CpuBus& bus) : bus_(bus) {}
@@ -31,6 +31,14 @@ public:
     // Run one instruction and return its cycles, or 0 if the CPU has stopped.
     unsigned step();
 
+    // What an interrupt has to bring back
+    struct Registers {
+        std::uint8_t a, x, y, s, flags;
+        std::uint16_t pc;
+    };
+    Registers registers() const { return {a, x, y, s, flags(), pc}; }
+    void set_registers(const Registers& from);
+
 private:
     CpuBus& bus_;
     bool carry_ = false;
@@ -38,6 +46,7 @@ private:
     bool interrupt_off_ = true;
     bool overflow_ = false;
     bool negative_ = false;
+    unsigned crossed_ = 0; // 1 if the last indexed address was on another page than its base
 
     std::uint8_t fetch() { return bus_.read(pc++); }
     std::uint16_t fetch16();
@@ -53,6 +62,7 @@ private:
     void alu(unsigned operation, std::uint8_t value);
     std::uint16_t operand_address(unsigned mode, bool index_y);
     unsigned branch(bool taken);
+    std::uint16_t indexed(std::uint16_t base, std::uint8_t index);
     unsigned step_control(std::uint8_t opcode);
 };
 

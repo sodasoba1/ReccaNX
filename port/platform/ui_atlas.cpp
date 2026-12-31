@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <unordered_map>
+#include <utility>
 
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
@@ -83,6 +85,49 @@ float area_average(const Image& image, std::size_t channel, bool times_opacity, 
 }
 
 } // namespace
+
+struct UiAtlas::MoreLetters {
+    std::function<std::vector<FontFile>()> find;
+    bool searched = false;
+    std::vector<stbtt_fontinfo> fonts;
+    std::unordered_map<std::uint32_t, Glyph> letters;
+    // Where the next one goes, below everything else
+    int top = 0;
+    int x = kGap;
+    int y = 0;
+    int row_height = 0;
+    bool full = false;
+    Lines fresh;
+    Glyph empty;
+
+    void clear() {
+        letters.clear();
+        x = kGap;
+        y = top + kGap;
+        row_height = 0;
+        full = false;
+    }
+};
+
+UiAtlas::UiAtlas() : more_(std::make_unique<MoreLetters>()) {}
+UiAtlas::~UiAtlas() = default;
+
+void UiAtlas::set_more_fonts(std::function<std::vector<FontFile>()> find) {
+    more_->find = std::move(find);
+    more_->searched = false;
+}
+
+void UiAtlas::begin_picture() {
+    if (more_->full) {
+        more_->clear();
+    }
+}
+
+UiAtlas::Lines UiAtlas::take_new_lines() const {
+    const Lines result = more_->fresh;
+    more_->fresh = {};
+    return result;
+}
 
 void UiAtlas::build(float scale, int overlay_face) {
     if (scale == scale_ && overlay_face == overlay_face_) {
@@ -194,6 +239,15 @@ void UiAtlas::build(float scale, int overlay_face) {
         }
     }
 
+    more_->top = static_cast<int>(packer.opacity.size() / kTextureWidth);
+    more_->clear();
+    more_->fresh = {};
+    if (more_->find) { // room for a few hundred letters
+        constexpr float kRows = 420.0f;
+        packer.opacity.resize(packer.opacity.size()
+                              + static_cast<std::size_t>(kTextureWidth)
+                                  * static_cast<std::size_t>(kRows * std::max(scale, 1.0f)));
+    }
     width_ = kTextureWidth;
     height_ = static_cast<int>(packer.opacity.size() / kTextureWidth);
     rgba_.assign(packer.opacity.size() * 4u, 255u);
@@ -222,9 +276,88 @@ const UiAtlas::Glyph& UiAtlas::glyph(Font font, char32_t character) const {
         return glyphs[character - kFirst];
     }
     const auto* const found = std::find(std::begin(kExtra), std::end(kExtra), character);
-    return found == std::end(kExtra)
-        ? glyphs['?' - kFirst]
-        : glyphs[kLast - kFirst + 1u + static_cast<std::size_t>(found - std::begin(kExtra))];
+    if (found != std::end(kExtra)) {
+        return glyphs[kLast - kFirst + 1u + static_cast<std::size_t>(found - std::begin(kExtra))];
+    }
+    const Glyph& unknown = glyphs['?' - kFirst];
+    MoreLetters& more = *more_;
+    if (!more.find || character < kFirst) {
+        return unknown;
+    }
+    const std::uint32_t key = (static_cast<std::uint32_t>(font) << 24u) | character;
+    if (const auto known = more.letters.find(key); known != more.letters.end()) {
+        return known->second;
+    }
+    if (!more.searched) {
+        more.searched = true;
+        for (const FontFile& file : more.find()) {
+            stbtt_fontinfo info{};
+            const int offset = stbtt_GetFontOffsetForIndex(file.data, file.number);
+            if (offset >= 0 && stbtt_InitFont(&info, file.data, offset) != 0) {
+                more.fonts.push_back(info);
+            }
+        }
+    }
+    const int code = static_cast<int>(character);
+    const auto info = std::find_if(more.fonts.begin(), more.fonts.end(), [code](const auto& one) {
+        return stbtt_FindGlyphIndex(&one, code) != 0;
+    });
+    if (info == more.fonts.end()) {
+        return more.letters.emplace(key, unknown).first->second;
+    }
+    // A little smaller, because these letters fill their whole square.
+    const float size = kFontSizes[static_cast<std::size_t>(font) % std::size(kFontSizes)] * 0.88f;
+    const float factor = stbtt_ScaleForMappingEmToPixels(&*info, std::max(size * scale_, 4.0f));
+    int advance = 0;
+    int bearing = 0;
+    int x0 = 0;
+    int y0 = 0;
+    int x1 = 0;
+    int y1 = 0;
+    stbtt_GetCodepointHMetrics(&*info, code, &advance, &bearing);
+    stbtt_GetCodepointBitmapBox(&*info, code, factor, factor, &x0, &y0, &x1, &y1);
+    Glyph glyph;
+    glyph.advance = static_cast<float>(advance) * factor;
+    glyph.x = static_cast<float>(x0);
+    glyph.y = static_cast<float>(y0);
+    const int width = x1 - x0;
+    const int height = y1 - y0;
+    if (width > 0 && height > 0) {
+        if (more.x + width + kGap > kTextureWidth) {
+            more.x = kGap;
+            more.y += more.row_height + kGap;
+            more.row_height = 0;
+        }
+        if (width + 2 * kGap > kTextureWidth || more.y + height + kGap > height_) {
+            more.full = true; // begin_picture() makes room; until then only the space for it
+            more.empty = Glyph{};
+            more.empty.advance = glyph.advance;
+            return more.empty;
+        }
+        std::vector<std::uint8_t> opacity(static_cast<std::size_t>(width)
+                                          * static_cast<std::size_t>(height));
+        stbtt_MakeCodepointBitmap(&*info, opacity.data(), width, height, width, factor, factor, code);
+        // Whatever was there before goes, with the gap around it.
+        for (int row = -1; row <= height; ++row) {
+            for (int column = -1; column <= width; ++column) {
+                const bool inside = row >= 0 && row < height && column >= 0 && column < width;
+                rgba_[(static_cast<std::size_t>(more.y + row) * kTextureWidth
+                       + static_cast<std::size_t>(more.x + column)) * 4u + 3u] =
+                    inside ? opacity[static_cast<std::size_t>(row * width + column)] : std::uint8_t{0};
+            }
+        }
+        const float w = static_cast<float>(width_);
+        const float h = static_cast<float>(height_);
+        glyph.width = static_cast<float>(width);
+        glyph.height = static_cast<float>(height);
+        glyph.area = {static_cast<float>(more.x) / w, static_cast<float>(more.y) / h,
+                      static_cast<float>(more.x + width) / w, static_cast<float>(more.y + height) / h};
+        more.fresh.first = more.fresh.end == 0 ? more.y - 1 : std::min(more.fresh.first, more.y - 1);
+        more.fresh.end = std::max(more.fresh.end, more.y + height + 1);
+        more.x += width + kGap;
+        more.row_height = std::max(more.row_height, height);
+    }
+    return more.letters.emplace(key, glyph).first->second;
 }
 
 char32_t next_character(const std::string& text, std::size_t& position) {

@@ -49,6 +49,9 @@ def main() -> None:
     args = parser.parse_args()
     if args.out.exists():
         raise SystemExit(f"{args.out} exists already")
+    layout = "runtime/machine_layout.hpp"  # the kit compiles the game with its own copy
+    if (ROOT / "port" / layout).read_text() != (ROOT / "kit/include" / layout).read_text():
+        raise SystemExit(f"copy port/{layout} to kit/include/{layout}, or the game will not start")
     files = args.out / "files"
     files.mkdir(parents=True)
     build = ROOT / "port/switch"

@@ -1,7 +1,8 @@
 #include "platform/music_library.hpp"
 
+#include "audio/more_formats.hpp"
 #include "audio/nsf.hpp"
-#include "platform/rom_data.hpp"
+#include "platform/paths.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -16,14 +17,6 @@ constexpr std::size_t kDeepest = 12u; // folders in folders, in case a link lead
 
 unsigned char fold(char c) {
     return static_cast<unsigned char>(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c);
-}
-
-bool ends_with(const std::string& text, const char* suffix, std::size_t size) {
-    return text.size() > size && compare_text(text.substr(text.size() - size), suffix) == 0;
-}
-
-bool is_music(const std::string& name) {
-    return ends_with(name, ".nsf", 4u) || ends_with(name, ".mp3", 4u);
 }
 
 // Folder by folder: compares the first names in both paths, then the next ones.
@@ -75,8 +68,33 @@ std::string music_title(const std::string& file) {
                                                                       : dot - start);
 }
 
-bool is_mp3(const std::string& file) {
-    return ends_with(file, ".mp3", 4u);
+MusicKind music_kind(const std::string& file) {
+    struct Suffix {
+        const char* text;
+        MusicKind kind;
+    };
+    static constexpr Suffix kSuffixes[] = {
+        {".nsf", MusicKind::kNsf}, {".mp3", MusicKind::kMp3},
+        {".ogg", MusicKind::kVorbis}, {".flac", MusicKind::kFlac},
+        {".it", MusicKind::kModule}, {".xm", MusicKind::kModule},
+        {".s3m", MusicKind::kModule}, {".mod", MusicKind::kModule},
+        {".mtm", MusicKind::kModule}, {".stm", MusicKind::kModule},
+        {".669", MusicKind::kModule}, {".ult", MusicKind::kModule},
+        {".med", MusicKind::kModule}, {".okt", MusicKind::kModule},
+        {".ptm", MusicKind::kModule}, {".far", MusicKind::kModule},
+    };
+    const std::size_t dot = file.rfind('.');
+    if (dot == std::string::npos || dot == 0u || file[dot - 1u] == '/') {
+        return MusicKind::kNone;
+    }
+    const std::string end = file.substr(dot);
+    for (const Suffix& suffix : kSuffixes) {
+        if (compare_text(end, suffix.text) == 0) {
+            const bool own = suffix.kind == MusicKind::kNsf || suffix.kind == MusicKind::kMp3;
+            return own || recca::kMoreFormats ? suffix.kind : MusicKind::kNone;
+        }
+    }
+    return MusicKind::kNone;
 }
 
 MusicLibrary::MusicLibrary(std::string where, std::vector<std::string> names)
@@ -102,8 +120,8 @@ int MusicLibrary::find(const std::string& file) const {
 
 MusicFile MusicLibrary::read(const std::string& file) const {
     MusicFile result{file, 1, 1};
-    std::FILE* const stream =
-        is_mp3(file) ? nullptr : std::fopen(join_path(directory, file).c_str(), "rb");
+    std::FILE* const stream = music_kind(file) != MusicKind::kNsf
+        ? nullptr : std::fopen(join_path(directory, file).c_str(), "rb");
     if (stream == nullptr) {
         return result;
     }
@@ -150,7 +168,7 @@ void MusicScanner::run(const std::string& directory) {
                 continue;
             }
             // Only the others are asked what they are: that can take a look at the card.
-            if (is_music(name)) {
+            if (music_kind(name) != MusicKind::kNone) {
                 files.push_back(folder.name + name);
                 found_ = files.size();
                 continue;

@@ -25,6 +25,9 @@ enum class StartMode {
     // Saved by number, so new modes go at the end.
     kBossPractice, // one boss, at once
     kLogoScreen,   // unused: nothing in the original leads to it
+    // The next two change the stage script, see random_game.hpp.
+    kRandom,
+    kBossRush,     // all bosses, one after the other
     kCount,
 };
 
@@ -48,6 +51,7 @@ struct BootOptions {
     int weapon = 0;       // 0..kWeaponCount
     int weapon_level = 1; // 1..kWeaponLevels
     int option = 0;       // 0..kOptionCount
+    std::uint32_t random = 31u << 25u; // kRandom: the code of the game, at first with all parts
     int time_limit = kDefaultTimeLimit; // step, 0..kTimeLimitSteps - 1
     // For make_preview(): show an unused enemy, 1 = number $00, 2 = number $3E.
     int unused_enemy = 0;
@@ -67,6 +71,8 @@ const StagePart* stage_part(const BootOptions& options);
 
 // Give the ship the weapons of options.  boot_game() does it for a boss or a part; at the
 // start of a stage call it once ship_is_ready().
+// The modes that begin like a normal game, so the ship can have weapons.
+bool starts_a_stage(StartMode mode);
 bool ship_is_ready(const Machine& machine);
 void take_loadout(Machine& machine, const BootOptions& options);
 
@@ -108,6 +114,16 @@ bool save_high_scores(const std::string& path, const HighScores& scores);
 using BootProgress = std::function<bool()>;
 void boot_game(Machine& machine, const BootOptions& options, const HighScores* scores,
                const BootProgress& progress = {});
+
+// After the staff roll the game shows TO BE CONTINUED and waits for the console's RESET
+// button.  Then NORMAL GAME starts with area 1.  True once the text is complete.
+bool waits_for_reset(const Machine& machine);
+
+// The score that Time Attack asks for, as a step of BootOptions::time_limit.
+void write_time_limit(Machine& machine, int step);
+
+// Press RESET and run up to the title screen, without pictures or sound.
+void reset_to_title(Machine& machine);
 
 // Play a game mode for a moment on a machine of its own and return one picture
 // of it.  original must be the unedited PRG.

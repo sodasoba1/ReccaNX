@@ -70,7 +70,7 @@ const char* pad_button_name(PadButton button);
 enum class PadAction {
     kNone, kA, kB, kBoth, kSelect, kStart, kMenu,
     // Saved by number, so new ones go at the end.
-    kPreviousMusic, kNextMusic, kCount
+    kPreviousMusic, kNextMusic, kRewind, kRetry, kCount
 };
 const char* pad_action_name(PadAction action);
 
@@ -79,7 +79,7 @@ using PadMap = std::array<PadAction, kPadButtonCount>;
 constexpr PadMap kDefaultPadMap{
     PadAction::kA, PadAction::kB, PadAction::kA, PadAction::kB, PadAction::kMenu,
     PadAction::kMenu, PadAction::kPreviousMusic, PadAction::kNextMusic, PadAction::kStart,
-    PadAction::kSelect, PadAction::kNone, PadAction::kNone,
+    PadAction::kSelect, PadAction::kNone, PadAction::kRewind,
 };
 
 // Which way the picture is turned for a screen on its side: its top points there.

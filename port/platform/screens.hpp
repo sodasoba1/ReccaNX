@@ -1,9 +1,12 @@
 #ifndef RECCA_PLATFORM_SCREENS_HPP
 #define RECCA_PLATFORM_SCREENS_HPP
 
+#include "platform/booklet.hpp"
 #include "platform/canvas.hpp"
 #include "platform/file_picker.hpp"
+#include "platform/jukebox_page.hpp"
 #include "platform/options.hpp"
+#include "platform/ui_parts.hpp"
 
 #include <string>
 
@@ -14,12 +17,21 @@ void draw_picker(Canvas& canvas, const Theme& theme, const RomBrowser& browser,
 void draw_message(Canvas& canvas, const Theme& theme, const std::string& message);
 
 // The options menu, with what moves on it.
+// The end of a random game: its code, the result, and what the buttons do.
+struct RunOver {
+    std::string title;
+    std::string result;
+    std::string keys;
+    bool buttons = false; // they work now
+};
+void draw_run_over(Canvas& canvas, const Theme& theme, const RunOver& over, const Area& game);
+
 class MenuView {
 public:
     static constexpr Area kPicture{352.0f, 78.0f, 240.0f, 225.0f};
     static constexpr float kRowHeight = 21.0f; // less on a page with many rows
-    static constexpr float kRowLeft = 44.0f;
-    static constexpr float kFullRight = 596.0f;
+    static constexpr float kRowLeft = platform::kRowLeft;
+    static constexpr float kFullRight = platform::kFullRight;
     static constexpr float kLiveRight = 262.0f; // the game shows beside such a page
     // Pages with a picture keep the space at the right free for it; the caller draws
     // it on top, where picture_area() says.
@@ -38,9 +50,14 @@ public:
     void advance(const OptionsMenu& menu, const Settings& settings, float elapsed);
     bool visible() const { return shown_ > 0.0f; }
     void draw(Canvas& canvas, const Theme& theme, const OptionsMenu& menu,
-              const Settings& settings, const Jukebox& jukebox,
+              const Settings& settings, const JukeboxPlayer& jukebox,
               const Area* marked = nullptr);
 
+    // The buttons of the manual, over its pages.
+    void draw_booklet_footer(Canvas& canvas, const Theme& theme) const;
+    Booklet& booklet() { return booklet_; }
+    static constexpr float kBookletFooter = 24.0f; // the space under it for the buttons
+    JukeboxPage& jukebox_page() { return jukebox_page_; }
     const Area& picture_area() const { return picture_area_; } // screen pixels
     float picture_opacity() const { return picture_opacity_; }
 
@@ -58,9 +75,9 @@ private:
     std::string value_;
     Area picture_area_;
     float picture_opacity_ = 0.0f;
+    JukeboxPage jukebox_page_;
+    Booklet booklet_;
 
-    void draw_jukebox(Canvas& canvas, const Theme& theme, const Jukebox& jukebox,
-                      const Settings& settings) const;
     void draw_rows(Canvas& canvas, const Theme& theme, const OptionsMenu& menu,
                    const Settings& settings, float right) const;
     void draw_value(Canvas& canvas, const Theme& theme, const OptionsMenu& menu,

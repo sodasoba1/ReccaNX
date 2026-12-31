@@ -1,7 +1,5 @@
 #include "platform/music.hpp"
 
-#include "audio/mp3.hpp"
-#include "audio/nsf.hpp"
 #include "platform/rom_data.hpp"
 #include "runtime/dispatch.hpp"
 
@@ -43,21 +41,6 @@ static_assert(std::size(kTracks) == kTrackCount);
 
 constexpr std::uint32_t kSettleFrames = 200u; // until the sound test waits for input
 
-std::vector<std::uint8_t> read_file(const std::string& path) {
-    std::vector<std::uint8_t> data;
-    std::FILE* file = std::fopen(path.c_str(), "rb");
-    if (file == nullptr) {
-        return data;
-    }
-    std::uint8_t buffer[4096];
-    std::size_t size = 0;
-    while ((size = std::fread(buffer, 1, sizeof(buffer), file)) > 0u) {
-        data.insert(data.end(), buffer, buffer + size);
-    }
-    std::fclose(file);
-    return data;
-}
-
 } // namespace
 
 const GameTrack& game_track(int index) {
@@ -68,31 +51,6 @@ int track_index(std::uint8_t id) {
     const auto found = std::find_if(std::begin(kTracks), std::end(kTracks),
                                     [id](const GameTrack& track) { return track.id == id; });
     return found == std::end(kTracks) ? -1 : static_cast<int>(found - std::begin(kTracks));
-}
-
-std::string choice_title(const MusicChoice& choice) {
-    return choice.file.empty() ? "ORIGINAL"
-        : choice.is_favorites() ? "ANY FAVORITE"
-        : choice.file == kWholeFolder ? "ANY FILE"
-        : choice.is_folder() ? "FOLDER " + choice.file.substr(0, choice.file.size() - 1u)
-        : music_title(choice.file);
-}
-
-std::unique_ptr<recca::MusicStream> open_music(const std::string& path, int song, bool loop,
-                                               SongNumber& number) {
-    number = {};
-    if (is_mp3(path)) {
-        return recca::open_mp3(path, loop);
-    }
-    const std::vector<std::uint8_t> file = read_file(path);
-    recca::NsfHeader header;
-    if (!recca::NsfHeader::parse(file.data(), file.size(), header)) {
-        return nullptr;
-    }
-    number.songs = header.songs;
-    number.song = song == 0 ? header.first_song
-        : song < 0 ? 1 + -(song + 1) % header.songs : std::min(song, header.songs);
-    return recca::NsfPlayer::create(file, number.song);
 }
 
 GameTrackPlayer::GameTrackPlayer(const PrgRom& prg, const ChrImage& chr)
@@ -138,6 +96,12 @@ void GameTrackPlayer::set_channel_options(const ChannelOptions& options) {
 MusicPlayer::MusicPlayer()
     : generator_(static_cast<std::minstd_rand::result_type>(
           std::chrono::system_clock::now().time_since_epoch().count())) {}
+
+void MusicPlayer::set_seed(std::uint32_t seed) {
+    generator_.seed(seed != 0u ? seed
+                               : static_cast<std::minstd_rand::result_type>(
+                                   std::chrono::system_clock::now().time_since_epoch().count()));
+}
 
 void MusicPlayer::set_files(MusicFiles files) {
     files_ = std::move(files);
@@ -221,6 +185,13 @@ void MusicPlayer::play_file(const MusicChoice& choice, bool loop) {
         file->opened = true;
     });
     name_ = music_title(choice.file);
+}
+
+recca::MusicStream* MusicPlayer::game_track_stream(int track) {
+    if (game_tracks_ != nullptr) {
+        game_tracks_->start(track);
+    }
+    return game_tracks_.get();
 }
 
 void MusicPlayer::play_game_track(int track) {
@@ -436,25 +407,13 @@ bool MusicPlayer::may_end() const {
     return track_ >= 0 && game_track(track_).loops;
 }
 
-// The jump from one sound to another becomes a short fade.
-void MusicPlayer::smooth_change(std::vector<float>& samples) {
-    constexpr float kFall = 0.995f; // for each sample; gone after a hundredth of a second
-    for (std::size_t i = 0; i < samples.size(); ++i) {
-        samples[i] += tail_[i % 2u];
-        tail_[i % 2u] *= kFall;
-    }
-    if (samples.size() >= 2u) {
-        last_ = {samples[samples.size() - 2u], samples[samples.size() - 1u]};
-    }
-}
-
 bool MusicPlayer::render(std::vector<float>& samples, std::size_t frames) {
     samples.assign(frames * 2u, 0.0f);
     check_opening();
     const recca::MusicStream* const before = rendered_;
     rendered_ = opening_ ? nullptr : stream_;
     if (rendered_ != before) {
-        tail_ = last_;
+        fade_.begin();
     }
     bool playing = opening_;
     if (rendered_ != nullptr) {
@@ -463,7 +422,8 @@ bool MusicPlayer::render(std::vector<float>& samples, std::size_t frames) {
         const float length = static_cast<float>(frames) / static_cast<float>(recca::Apu::kSampleRate);
         const auto range = std::minmax_element(samples.begin(), samples.end());
         const bool silent = samples.empty() || *range.second - *range.first < 0.002f;
-        const bool chip = playing_.file.file.empty() || !is_mp3(playing_.file.file);
+        const bool chip = playing_.file.file.empty()
+            || music_kind(playing_.file.file) == MusicKind::kNsf;
         seconds_ += length;
         silence_ = silent ? silence_ + length : 0.0f;
         sounded_ = sounded_ || !silent;
@@ -480,7 +440,7 @@ bool MusicPlayer::render(std::vector<float>& samples, std::size_t frames) {
             playing = true;
         }
     }
-    smooth_change(samples);
+    fade_.apply(samples);
     return playing;
 }
 

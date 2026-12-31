@@ -1,7 +1,9 @@
 #ifndef RECCA_PLATFORM_DISPLAY_HPP
 #define RECCA_PLATFORM_DISPLAY_HPP
 
+#include "platform/booklet.hpp"
 #include "platform/canvas.hpp"
+#include "platform/canvas_renderer.hpp"
 #include "platform/logger.hpp"
 #include "platform/options.hpp"
 #include "platform/screen_look.hpp"
@@ -9,6 +11,8 @@
 
 #include <SDL.h>
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <utility>
@@ -31,6 +35,10 @@ public:
         const std::uint8_t* rgba;
         Area area;
         float opacity;
+        // The part of the canvas that covers it starts here
+        std::size_t under = static_cast<std::size_t>(-1);
+        int first_line = 0;
+        int lines = 240;
     };
 
     // Turn everything for a screen on its side.
@@ -55,6 +63,12 @@ public:
     void present(const std::uint8_t* game, int game_w, int game_h, Lines lines,
                  const Settings& settings, const Canvas* overlay,
                  const Inset* inset = nullptr);
+    // The pages of the manual for the next present(), between the canvas and what is on it from
+    // a number of vertices on.  Their pictures have to stay until then.
+    void set_booklet(std::vector<Booklet::Mesh> meshes, std::size_t under) {
+        booklet_ = std::move(meshes);
+        booklet_under_ = under;
+    }
 
     // Copy the screen into image while it is being presented the next time.
     void capture_next(recca::Image& image) { capture_ = &image; }
@@ -92,8 +106,7 @@ private:
     SDL_Renderer* renderer_ = nullptr;
     Texture game_;
     Texture scaled_;
-    Texture atlas_;            // of the canvas, white with opacity
-    int atlas_version_ = 0;    // what atlas_ shows
+    CanvasRenderer canvases_;
     Texture blended_;          // the game with weaker flashes
     float shown_brightness_ = 0.0f; // of blended_
     Texture mask_;             // darkens the game like an old screen
@@ -104,6 +117,10 @@ private:
     std::vector<CurveVertex> curve_;
     std::vector<int> curve_order_;
     Texture inset_;
+    // The manual: two sizes for each page
+    std::array<Texture, 2u * static_cast<std::size_t>(Booklet::kPages)> pages_;
+    std::vector<Booklet::Mesh> booklet_;
+    std::size_t booklet_under_ = 0;
     Texture background_;
     Texture turned_; // the upright screen before it is turned
     Turn turn_ = Turn::kOff;
@@ -116,9 +133,10 @@ private:
     bool prepare(Texture& texture, int access, int width, int height);
     void draw_game(const std::uint8_t* game, int game_w, int game_h, Lines lines,
                    const Settings& settings, int out_w, int out_h);
-    void draw_canvas(const Canvas& canvas);
     void draw_turned();
     void draw_inset(const Inset& inset);
+    void draw_booklet();
+    void forget_pages(bool all);
     void capture();
     void draw_background(int out_w, int out_h);
     void update_mask(const MaskFor& wanted);

@@ -25,7 +25,7 @@ DATA        :=
 INCLUDES    := ..
 APP_TITLE   := Recca NX
 APP_AUTHOR  := Recca NX kit
-APP_VERSION := 1.1.0
+APP_VERSION := 1.2.0
 
 #---------------------------------------------------------------------------------
 # options for code generation
@@ -33,7 +33,7 @@ APP_VERSION := 1.1.0
 ARCH    := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 
 CFLAGS  := -g -Wall -O3 -ffunction-sections $(ARCH) $(DEFINES)
-CFLAGS  += -D__SWITCH__ $(INCLUDE) $(shell sdl2-config --cflags)
+CFLAGS  += -D__SWITCH__ -DRECCA_MORE_FORMATS $(INCLUDE) $(shell sdl2-config --cflags)
 
 # hbloader gives the main thread a fixed 1 MiB stack, so large locals crash the
 # NRO at run time.  Fail the build instead.
@@ -59,7 +59,7 @@ FOR_GAME := _ZNK5recca7Machine4peekEt _ZN5recca7Machine3brkEt \
             _ZN5recca7Machine8write_ioEth _ZN5recca19trap_unknown_targetEhtt
 LDFLAGS += $(foreach name,$(FOR_GAME),-Wl,-u,$(name))
 
-LIBS    := -lGLESv2 $(shell sdl2-config --libs)
+LIBS    := -lvorbisfile -lvorbis -lFLAC -logg -lmodplug -lGLESv2 $(shell sdl2-config --libs)
 
 #---------------------------------------------------------------------------------
 # directories containing libraries: top level containing include and lib

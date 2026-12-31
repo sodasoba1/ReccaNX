@@ -56,17 +56,17 @@ struct Fight {
     const char* place;
 };
 constexpr Fight kFights[] = {
-    {1, 0x62u, "ARMS", "FROM STAGE 1"},
+    {1, 0x62u, "ARMS", "FROM STAGE 1, FIRST BOSS"},
+    {1, 0x60u, "GUNSHIP", "FROM STAGE 1, SECOND BOSS"},
     {2, 0x63u, "LASER WHIP", "FROM STAGE 2"},
     {3, 0x2Au, "CLUSTER BOMBER", "FROM STAGE 3, FIRST BOSS"},
     {3, 0x66u, "TURRETS", "FROM STAGE 3, SECOND BOSS"},
-    {4, 0x60u, "GUNSHIP", "FROM STAGE 4, FIRST BOSS"},
+    {4, 0x61u, "HATCH", "FROM STAGE 4, SECOND BOSS"},
+    {4, 0x64u, "CANNON", "FROM STAGE 4, FIFTH BOSS"},
     {4, 0x65u, "WARPER", "FROM STAGE 4, SIXTH BOSS"},
     {4, 0x67u, "BEAMS", "FROM STAGE 4, EIGHTH BOSS"},
     {4, 0x69u, "RAMMER", "FROM STAGE 4, NINTH BOSS"},
-    {4, 0x68u, "TENTACLES", "FROM STAGE 4, LAST BOSS"},
-    {5, 0x64u, "CANNON", "FROM AREA 1"},
-    {6, 0x61u, "HATCH", "FROM AREA 2"},
+    {4, 0x68u, "TENTACLES", "FROM STAGE 4, TENTH BOSS"},
     {11, 0x27u, "FINAL BOSS", "FROM AREA 7, THE END OF THE GAME"},
 };
 

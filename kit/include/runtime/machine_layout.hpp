@@ -14,12 +14,12 @@ constexpr unsigned long kBankSelect = 272394;
 constexpr unsigned long kBankRegs = 272395;
 constexpr unsigned long kIrqPending = 272409;
 constexpr unsigned long kNmiPending = 272414;
-constexpr unsigned long kFrame = 280988;
-constexpr unsigned long kFrameLimit = 280996;
-constexpr unsigned long kExtraCycles = 281004;
-constexpr unsigned long kInstructions = 281008;
-constexpr unsigned long kNextLineCycle = 281232;
-constexpr unsigned long kSize = 281272;
+constexpr unsigned long kFrame = 279508;
+constexpr unsigned long kFrameLimit = 279516;
+constexpr unsigned long kExtraCycles = 279524;
+constexpr unsigned long kInstructions = 279528;
+constexpr unsigned long kNextLineCycle = 279752;
+constexpr unsigned long kSize = 279792;
 
 } // namespace recca::layout
 

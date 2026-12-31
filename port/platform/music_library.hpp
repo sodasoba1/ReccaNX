@@ -38,7 +38,14 @@ using MusicFiles = std::shared_ptr<const MusicLibrary>;
 
 // The name without folders and suffix.
 std::string music_title(const std::string& file);
-bool is_mp3(const std::string& file);
+// By the end of the name.
+enum class MusicKind {
+    kNone,   // not music, or this build cannot play it
+    kNsf,    // sound chips, without an end
+    kMp3, kVorbis, kFlac,
+    kModule, // of a tracker, with an end
+};
+MusicKind music_kind(const std::string& file);
 // Whether text has part in it; capitals do not matter.
 bool contains_text(const std::string& text, const std::string& part);
 // -1, 0 or 1, without a difference between capitals and small letters.

@@ -7,6 +7,8 @@
 #include "platform/jukebox.hpp"
 #include "platform/music.hpp"
 #include "platform/overlay.hpp"
+#include "platform/random_game.hpp"
+#include "platform/records.hpp"
 #include "platform/screen_look.hpp"
 #include "video/palette.hpp"
 
@@ -18,7 +20,7 @@ namespace recca::platform {
 
 enum class Scaling { kInteger, kFit, kStretch, kCount };
 enum class Aspect { kSquare, kNes, kTv, kCount };
-// Covered: a panel in the colors of the menu hides it, with room for the overlay.
+// Covered: hidden behind plain black, with room for the overlay.
 enum class StatusLine { kShown, kCutOff, kCovered, kCount };
 enum class Filter { kNearest, kSharp, kSmooth, kCount };
 
@@ -29,9 +31,17 @@ constexpr int kPictureSizeMin = 50;
 constexpr int kPictureSizeStep = 5;
 // The distance between the lines that boxes snap to, in layout units; 0 = none.
 constexpr int kGrids[] = {0, 8, 16, 32};
+// How much of a track's name is seen at once, in letters; 0 = all.
+constexpr int kMusicWidths[] = {0, 10, 18, 28};
+constexpr int kMusicWidthCount = static_cast<int>(sizeof(kMusicWidths) / sizeof(kMusicWidths[0]));
 constexpr int kGridCount = static_cast<int>(sizeof(kGrids) / sizeof(kGrids[0]));
 // How strongly the controller shakes.
 enum class Rumble { kOff, kSoft, kStrong, kCount };
+
+// Which random game GAME MODE, RANDOM starts.
+enum class RandomKind { kNew, kToday, kCode, kCount };
+constexpr int kStateSlots = 8;
+constexpr int kBulletSpeeds = 3; // 100%, 75%, 50%
 
 // Everything the options menu can change.  The defaults show the original
 // picture, so every enhancement is opt-in.
@@ -61,6 +71,9 @@ struct Settings {
     int overlay_font = 0;            // a number in kFaceNames
     OverlayLook overlay_look;
     bool overlay_labels = true;
+    int music_width = 2;             // a number in kMusicWidths
+    MessageMotion message_in = MessageMotion::kSlide;
+    MessageMotion message_out = MessageMotion::kSlide;
     bool overlay_beside = false;     // next to the game where the screen has room for it
     int overlay_grid = 1;            // a number in kGrids, for moving the boxes
     // Menu look: numbers in kUiColors
@@ -97,6 +110,12 @@ struct Settings {
     bool enemy_00 = false;           // unused enemies in stage 1
     bool enemy_3e = false;
     bool hitboxes = false;           // show what can hit what
+    // Assists: a game that uses one has its own best scores.
+    bool autofire = false;
+    int bullet_speed = 0;            // 0..kBulletSpeeds - 1, slower and slower
+    bool small_ship = false;         // for bullets
+    RandomKind random_kind = RandomKind::kNew;
+    int state_slot = 0;              // 0..kStateSlots - 1
     BootOptions boot;                // the last mode and the choices in the windows
 
     static ChannelOptions without_pops() {
@@ -111,6 +130,14 @@ struct Settings {
     std::vector<std::string> background_files;
     bool has_hd_pack = false;
     bool has_custom_sprites = false;
+    std::array<std::string, kStateSlots> state_titles; // empty = nothing saved there
+    std::vector<std::string> replay_titles;            // the newest first
+    int replay = 0;
+    bool can_save_replay = false;
+    bool can_type = false;            // there is a keyboard on the screen
+    bool typed_wrong = false;         // the last text was no code
+    bool can_shuffle = false;         // the original game, so its script is known
+    const Records* records = nullptr;
 };
 
 // Text file with one "name=value" line per setting.  Unknown names and bad
@@ -125,7 +152,8 @@ enum class MenuPage {
     kMusic, kControls, kPadButtons, kLook, kExperimental, kJukebox, kOverlayText, kArrange,
     kUnusedEnemies,
     // One window for each mode, opened from kPlay.
-    kStageSelect, kBossPractice, kScoreAttack, kTimeAttack, kZankiMode,
+    kStageSelect, kBossPractice, kScoreAttack, kTimeAttack, kZankiMode, kRandom, kBossRush,
+    kReplays, kAssists, kManual,
 };
 
 enum class MenuItem {
@@ -140,8 +168,10 @@ enum class MenuItem {
     kScreenLook, kScanlines, kDots, kGlow, kCurved, kFilter, kSmoothedTiles,
     // In the order of OverlayPart: left and right change the place, A opens kOverlayPart.
     kFps, kMusicName, kScore, kHighScore, kLives, kEnergy, kSpeed, kTime, kButtons, kBossHealth,
+    kMessage,
     kLayout, kArrange, kOverlayText, kOverlayFont, kOverlaySize, kBoxes, kBoxShape,
-    kFrameWidth, kOutline, kTextColor, kNameColor, kBoxColor, kFrameColor, kBeside, kLabels, kPlace, kOrder,
+    kFrameWidth, kFrameStyle, kOutline, kTextColor, kNameColor, kBoxColor, kFrameColor, kFrameColor2,
+    kMusicWidth, kMessageIn, kMessageOut, kBeside, kLabels, kPlace, kOrder,
     kJoin, kPartSize, kMovePart, kPutBack,
     kPalette, kSwapBackground, kSwapSprites, kSample,
     kVolume, kMusicVolume, kEffectsVolume, kChangeMusic,
@@ -153,11 +183,18 @@ enum class MenuItem {
     kExperimental, kStereo, kOutput, kBass, kRoom, kSmoothTriangle, kSoftNoise, kClonePulses,
     kReduceFlashing, kJukebox,
     kLogging, kLook, kTheme, kMainColor, kSecondColor, kMotion,
+    kRetry, kSameCode, kNewCode, kEndRandom, kTypeCode, kReplays, kSaveReplay, kReplay, kWatchReplay,
+    kRandom, kBossRush, kRandomKind, kRandomCode,
+    kShuffleEnemies, kShuffleStages, kShuffleBosses, kShuffleMusic, kShuffleColors, // like RandomPart
+    kAssists, kAutofire, kBulletSpeed, kSmallShip, kManual,
     kBack,
 };
 
 // What the frontend must do after a menu key press.
-enum class MenuAction { kNone, kSaveState, kLoadState, kReset, kStartGame, kExit };
+enum class MenuAction {
+    kNone, kSaveState, kLoadState, kReset, kStartGame, kExit, kRetry, kSaveReplay, kWatchReplay,
+    kSameCode, kNewCode, kEndRandom // of the random game that is being played
+};
 
 // The picture that a page shows next to its items.
 struct MenuPicture {
@@ -168,6 +205,9 @@ struct MenuPicture {
     bool arrange = false;      // no page, only the game and the overlay itself
     BootOptions boot;
 };
+
+// The OverlayPart of an item, or -1.
+int overlay_part(MenuItem item);
 
 class OptionsMenu {
 public:
@@ -186,7 +226,7 @@ public:
     void adjust(Settings& settings, int direction); // left / right
     void back(Settings& settings);                 // B: previous page, or close
 
-    const char* title() const;
+    std::string title() const;
     const char* label(MenuItem item) const;
     std::string value(const Settings& settings, MenuItem item) const;
     // Checkboxes also have the value "[X]" or "[ ]".
@@ -222,25 +262,32 @@ public:
     void step_grid(Settings& settings, int direction);
     // A larger or smaller text for that box.
     void resize(Settings& settings, int direction);
-    // Join that box with another one: first says which of the two goes first.  A box
-    // with several parts changes instead: its last one goes below, beside and off.
-    struct Neighbor {
-        OverlayPart part;
-        Join how;
-        bool first;
-    };
-    void join(Settings& settings, const Neighbor* neighbor);
+    // Joining that box with another one.  The settings show at once how it would be, until
+    // end_join() keeps it or goes back.
+    enum class Side { kBelow, kRight, kAbove, kLeft, kCount }; // of the other box
+    void start_join(const Settings& settings);
+    bool joining() const { return joining_; }
+    // The other box, and where the first one is now, seen from there.
+    void join_with(Settings& settings, OverlayPart other, Side side);
+    OverlayPart joined_with() const { return join_other_; }
+    // Another side.  It stays the same for the next boxes.
+    void turn_join(Settings& settings);
+    // Instead of joining, take the last part out of the box and carry it from there.  B puts
+    // it back.
+    void take_out(Settings& settings, const Area& from, const Area& screen);
+    void end_join(Settings& settings, bool keep);
+    // Such as "SCORE BELOW LIVES".
+    std::string join_text() const;
+
+    // The code of the random game that is being played, empty for another game.
+    void set_random_run(const std::string& code) { random_run_ = code; }
 
     // Lines about the selected unused enemy, or nullptr.
     const char* const* story(const Settings& settings) const;
 
-    // Whether LOAD STATE has something to load.
-    void set_state_available(bool available) { state_available_ = available; }
-
 private:
     bool open_ = false;
     bool exit_armed_ = false; // EXIT needs a second press
-    bool state_available_ = false;
     MenuPage page_ = MenuPage::kMain;
     int selected_ = 0;
     int track_ = 0;
@@ -251,9 +298,21 @@ private:
     bool carrying_ = false;
     bool arrange_from_part_ = false; // where B goes back to
     OverlayPart opened_part_ = OverlayPart::kFps; // the page of this one
+    bool joining_ = false;
+    bool side_chosen_ = false;
+    bool join_found_ = false; // another box
+    OverlayPart join_part_ = OverlayPart::kFps;
+    OverlayPart join_other_ = OverlayPart::kFps;
+    Side join_side_ = Side::kBelow;
+    OverlayLayout before_join_;
+    StatusLine line_before_join_ = StatusLine::kShown;
+    int status_before_join_ = 0;
+    void show_join(Settings& settings);
     OverlayLayout start_; // before a box was picked up
     StatusLine start_line_ = StatusLine::kShown;
     int start_before_ = 0;
+    mutable std::string help_text_;
+    std::string random_run_;
     int sample_ = 2; // on the COLORS page: 0 = this game, then all stages and bosses
 
     void show(MenuPage page, int selected);

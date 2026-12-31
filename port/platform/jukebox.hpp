@@ -1,7 +1,9 @@
 #ifndef RECCA_PLATFORM_JUKEBOX_HPP
 #define RECCA_PLATFORM_JUKEBOX_HPP
 
-#include "platform/music.hpp"
+#include "platform/music_choice.hpp"
+#include "platform/music_library.hpp"
+#include "platform/ui_key.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -13,11 +15,11 @@
 namespace recca::platform {
 
 // These are saved by number, so new ones go at the end.
-enum class JukeboxShow { kAll, kChipTunes, kMp3, kGame, kFavorites, kCount };
+enum class JukeboxShow { kAll, kChipTunes, kRecordings, kGame, kFavorites, kModules, kCount };
 enum class JukeboxOrder { kList, kShuffle, kRepeatOne, kCount };
 enum class JukeboxView { kFolders, kTitles, kCount };
 
-constexpr std::size_t kJukeboxRows = 8; // of the list on the screen
+constexpr std::size_t kJukeboxRows = 8; // of the list in the menu
 
 struct JukeboxOptions {
     JukeboxShow show = JukeboxShow::kAll;
@@ -30,7 +32,8 @@ struct JukeboxOptions {
 // small, and its text is made when it is drawn, so tens of thousands of files are fine.
 class Jukebox {
 public:
-    enum class Kind { kChipTune, kMp3, kGame };
+    enum class Kind { kChipTune, kRecording, kModule, kGame };
+    static bool has_no_end(Kind kind) { return kind == Kind::kChipTune || kind == Kind::kGame; }
     struct Track {
         std::string name;
         Kind kind = Kind::kChipTune;
@@ -49,9 +52,12 @@ public:
     };
     // What the cursor is on, from top to bottom.
     enum class Focus { kButtons, kShow, kView, kOrder, kFind, kTracks };
-    enum Button { kBackButton, kPlayButton, kForwardButton, kButtonCount };
+    enum Button { kBackButton, kPlayButton, kForwardButton, kViewButton, kButtonCount };
 
     void set_files(MusicFiles files); // nullptr while they are not known
+    // Music that a game brings along, as one more folder.  Without this there are only files.
+    void set_game(std::string name, std::vector<std::string> tracks);
+    std::string show_name(JukeboxShow show) const; // for the menu
     bool ready() const { return files_ != nullptr; }
     void set_can_find(bool can) { can_find_ = can; } // there is a way to type
     bool can_find() const { return can_find_; }
@@ -73,8 +79,10 @@ public:
     // second letter counts, and no jump is very long.
     void jump(int direction);
     void jump_page(int direction); // as many rows as the page shows
+    void set_page_rows(std::size_t rows) { page_rows_ = rows; }
     // B: to the folder around this one.  False if there is none.
     bool leave_folder(const JukeboxOptions& options);
+    bool in_folder() const { return !folder_.empty() || game_folder_ || letter_ != 0; }
     // Lists only the names with this text in them, from all folders; empty ends that.
     void find(const JukeboxOptions& options, const std::string& text);
     const std::string& found_text() const { return text_; }
@@ -95,7 +103,8 @@ public:
 
     const std::vector<Row>& rows() const { return rows_; }
     std::string row_name(const Row& row) const;
-    Kind row_kind(const Row& row) const { return kind(row.id); }
+    // What a track is, such as "NSF" or "XM".
+    std::string row_format(const Row& row) const;
     bool is_favorite(const Row& row) const;
     bool is_current(const Row& row) const {
         return row.type == Row::Type::kTrack && playing_ == static_cast<int>(row.id);
@@ -107,6 +116,9 @@ public:
     int button() const { return button_; }
     // The track that plays or pauses, nullptr for none.
     const Track* current() const { return playing_ < 0 ? nullptr : &current_; }
+    std::string format() const {
+        return playing_ < 0 ? "" : row_format({Row::Type::kTrack, static_cast<std::uint32_t>(playing_)});
+    } // of that track, such as "NSF"
     bool playing_file() const { return playing_ >= 0 && current_.game_track < 0; }
     bool paused() const { return paused_; }
     float seconds() const { return seconds_; }
@@ -123,6 +135,8 @@ private:
 
     // Tracks have numbers: first the files, then the game's own.
     MusicFiles files_;
+    std::string game_name_;
+    std::vector<std::string> game_tracks_;
     std::string folder_; // with / at its end; empty = the music folder
     bool game_folder_ = false;
     char letter_ = 0; // the open group of a long list, 0 = none
@@ -136,6 +150,7 @@ private:
     std::vector<Played> history_; // for back while shuffling
     Focus focus_ = Focus::kTracks;
     std::size_t cursor_ = 0;
+    std::size_t page_rows_ = kJukeboxRows;
     int button_ = kPlayButton;
     int playing_ = -1;
     Track current_;
@@ -164,7 +179,10 @@ private:
     char initial(const Row& row) const; // A to Z, or # for all others
 };
 
-const char* jukebox_show_name(JukeboxShow show);
+// What the controls do on the page, except for A on FIND or while picking, and the button
+// for a favorite.  False if the key means nothing there.
+bool jukebox_key(Jukebox& jukebox, JukeboxOptions& options, UiKey key);
+
 const char* jukebox_order_name(JukeboxOrder order);
 const char* jukebox_view_name(JukeboxView view);
 

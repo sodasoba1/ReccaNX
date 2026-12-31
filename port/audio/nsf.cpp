@@ -8,8 +8,13 @@ namespace {
 
 constexpr double kCpuClockHz = 1789773.0;
 constexpr std::size_t kBankSize = 0x1000u;
+constexpr double kPalClockHz = 1662607.0;
 constexpr double kNtscPlaySeconds = 1.0 / 60.0988;
-constexpr std::uint16_t kReturnAddress = 0x5000u; // nothing is there, so it marks the end
+constexpr double kPalPlaySeconds = 1.0 / 50.0070;
+// Nothing is at these addresses, so they mark the end of a routine.
+constexpr std::uint16_t kReturnAddress = 0x5000u;
+constexpr std::uint16_t kInterruptEnd = 0x5001u;
+constexpr unsigned kDmaCycles = 4u; // the CPU waits while the chip fetches a byte of a sample
 constexpr unsigned kInitCycles = 4u * 1789773u;   // some songs unpack data first
 
 std::uint16_t word(const std::uint8_t* data) {
@@ -27,8 +32,10 @@ bool NsfHeader::parse(const std::uint8_t* data, std::size_t size, NsfHeader& hea
     header.load = word(data + 0x08);
     header.init = word(data + 0x0A);
     header.play = word(data + 0x0C);
-    const std::uint16_t speed = word(data + 0x6E); // microseconds
-    header.play_seconds = speed == 0u ? kNtscPlaySeconds : speed / 1000000.0;
+    header.pal = (data[0x7A] & 3u) == 1u; // 2 is for both
+    const std::uint16_t speed = word(data + (header.pal ? 0x78 : 0x6E)); // microseconds
+    header.play_seconds = speed != 0u ? speed / 1000000.0
+        : header.pal ? kPalPlaySeconds : kNtscPlaySeconds;
     std::copy_n(data + 0x70, header.banks.size(), header.banks.begin());
     header.banked = std::any_of(header.banks.begin(), header.banks.end(),
                                 [](std::uint8_t bank) { return bank != 0u; });
@@ -50,13 +57,39 @@ std::unique_ptr<NsfPlayer> NsfPlayer::create(const std::vector<std::uint8_t>& fi
     const bool disk = self.uses(kChipDiskSystem);
     const std::size_t first = disk ? 0x6000u : 0x8000u;
     const std::size_t padding = header.banked ? header.load % kBankSize : header.load - first;
-    const std::size_t data_size = file.size() - NsfHeader::kSize;
+    // The second version of the format can have more than the program after it.
+    const std::size_t stated = file[0x7D] | (file[0x7E] << 8u) | (file[0x7F] << 16u);
+    const std::size_t there = file.size() - NsfHeader::kSize;
+    const std::size_t data_size = file[0x05] >= 2u && stated > 0u ? std::min(stated, there) : there;
     const std::size_t minimum = header.banked ? kBankSize : 0x10000u - first;
     const std::size_t banks =
         (std::max(padding + data_size, minimum) + kBankSize - 1u) / kBankSize;
     self.rom_.assign(banks * kBankSize, 0u);
-    std::copy(file.begin() + NsfHeader::kSize, file.end(),
+    std::copy_n(file.begin() + NsfHeader::kSize, data_size,
               self.rom_.begin() + static_cast<std::ptrdiff_t>(padding));
+    const std::vector<std::uint8_t> program = self.rom_;
+    self.start(song);
+    self.run_init(kInitCycles);
+    if (self.cpu_.pc != kReturnAddress) {
+        // It never returns, but plays on by itself.  From the start again, to hear it all
+        self.rom_ = program;
+        self.start(song);
+        self.endless_init_ = true;
+    }
+    self.silent_cycles_ = 0;
+    self.cycles_due_ = 0.0;
+    (void)self.apu_.take_samples();
+    return player;
+}
+
+// Everything as it is when init is called.
+void NsfPlayer::start(int song) {
+    NsfPlayer& self = *this;
+    const NsfHeader& header = header_;
+    const bool disk = uses(kChipDiskSystem);
+    ram_.fill(0u);
+    work_ram_.fill(0u);
+    silent_cycles_ = 0;
     for (std::size_t slot = 0; slot < self.bank_.size(); ++slot) {
         // The Disk System's first two banks are the last two of the header.
         self.select_bank(slot, header.banked ? header.banks[(slot + 6u) % 8u]
@@ -69,7 +102,11 @@ std::unique_ptr<NsfPlayer> NsfPlayer::create(const std::vector<std::uint8_t>& fi
         extra.push_back(chip.get());
     }
     self.apu_.set_extra_chips(std::move(extra));
-    self.apu_.set_prg_reader([&self](std::uint16_t addr) { return self.read(addr); });
+    self.apu_.set_prg_reader([&self](std::uint16_t addr) {
+        self.stolen_cycles_ += kDmaCycles;
+        return self.read(addr);
+    });
+    self.apu_.set_pal(header.pal);
     self.apu_.power_on();
     for (std::uint16_t addr = 0x4000u; addr <= 0x4013u; ++addr) {
         self.apu_.write(addr, 0u);
@@ -77,12 +114,10 @@ std::unique_ptr<NsfPlayer> NsfPlayer::create(const std::vector<std::uint8_t>& fi
     self.apu_.write(0x4015u, 0x0Fu);
     self.apu_.write(0x4017u, 0x40u);
     self.cpu_.a = static_cast<std::uint8_t>(std::clamp(song, 1, header.songs) - 1);
-    self.cpu_.x = 0; // NTSC
-    self.run_routine(header.init, kInitCycles);
-    self.silent_cycles_ = 0;
-    self.cycles_due_ = 0.0;
-    (void)self.apu_.take_samples();
-    return player;
+    self.cpu_.x = header.pal ? 1u : 0u;
+    self.cpu_.y = 0;
+    self.cpu_.s = 0xFFu;
+    self.cpu_.call(header.init, kReturnAddress);
 }
 
 void NsfPlayer::select_bank(std::size_t slot, std::uint8_t bank) {
@@ -104,6 +139,11 @@ std::uint8_t NsfPlayer::read(std::uint16_t addr) {
     }
     if (addr >= 0x6000u) {
         return work_ram_[addr - 0x6000u];
+    }
+    if (addr == 0x2002u) { // some wait for the picture, although nothing draws one
+        const bool blank = blank_;
+        blank_ = false;
+        return blank ? 0x80u : 0u;
     }
     if (addr == 0x4015u) {
         catch_up();
@@ -160,29 +200,56 @@ void NsfPlayer::write(std::uint16_t addr, std::uint8_t value) {
     }
 }
 
-// Call a routine of the file and wait for its return.
-void NsfPlayer::run_routine(std::uint16_t addr, unsigned max_cycles) {
-    cpu_.s = 0xFFu;
-    cpu_.call(addr, kReturnAddress);
-    unsigned used = 0;
-    while (cpu_.pc != kReturnAddress && used < max_cycles) {
-        const unsigned cycles = cpu_.step();
-        if (cycles == 0u) {
-            break;
-        }
-        used += cycles;
-        silent_cycles_ += cycles;
+// One instruction, or nothing if the CPU has stopped.
+unsigned NsfPlayer::step_cpu() {
+    const unsigned cycles = cpu_.step();
+    if (cycles == 0u) {
+        return 0;
     }
-    cycles_due_ -= used;
+    const unsigned used = cycles + stolen_cycles_;
+    stolen_cycles_ = 0;
+    silent_cycles_ += used;
+    return used;
 }
 
+void NsfPlayer::run_init(unsigned max_cycles) {
+    unsigned used = 0;
+    while (cpu_.pc != kReturnAddress && used < max_cycles) {
+        const unsigned cycles = step_cpu();
+        if (cycles == 0u) {
+            cpu_.pc = kReturnAddress;
+        }
+        used += cycles;
+    }
+}
+
+// The time from one call of play to the next.  A tune that plays samples by itself can take
+// longer than that; then the next call has to wait.
 void NsfPlayer::play_once() {
-    cycles_due_ += header_.play_seconds * kCpuClockHz;
-    run_routine(header_.play, static_cast<unsigned>(kCpuClockHz * header_.play_seconds));
-    if (cycles_due_ > 0.0) {
-        const unsigned rest = static_cast<unsigned>(cycles_due_);
-        silent_cycles_ += rest;
-        cycles_due_ -= rest;
+    cycles_due_ += header_.play_seconds * (header_.pal ? kPalClockHz : kCpuClockHz);
+    blank_ = true;
+    if (cpu_.pc == kReturnAddress) {
+        cpu_.s = 0xFFu;
+        cpu_.call(header_.play, kReturnAddress);
+    } else if (endless_init_ && !in_interrupt_) {
+        interrupted_ = cpu_.registers();
+        in_interrupt_ = true;
+        cpu_.call(header_.play, kInterruptEnd);
+    }
+    while (cycles_due_ >= 1.0) {
+        if (in_interrupt_ && cpu_.pc == kInterruptEnd) {
+            cpu_.set_registers(interrupted_);
+            in_interrupt_ = false;
+        }
+        const unsigned cycles = cpu_.pc == kReturnAddress ? 0u : step_cpu();
+        if (cycles == 0u) { // nothing to do until the next call
+            const auto rest = static_cast<unsigned>(cycles_due_);
+            silent_cycles_ += rest;
+            cycles_due_ -= rest;
+            cpu_.pc = in_interrupt_ ? kInterruptEnd : kReturnAddress;
+            break;
+        }
+        cycles_due_ -= cycles;
     }
     catch_up();
     ready_ = apu_.take_stereo();

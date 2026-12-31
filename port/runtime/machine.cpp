@@ -88,6 +88,14 @@ void Machine::power_on() {
     pc = peek16(0xFFFCu);
 }
 
+void Machine::press_reset() {
+    const auto memory = ram;
+    const auto cartridge_memory = prg_ram;
+    power_on();
+    ram = memory;
+    prg_ram = cartridge_memory;
+}
+
 u16 Machine::peek16(u16 addr) const {
     return static_cast<u16>(static_cast<u16>(peek(addr))
         | (static_cast<u16>(peek(static_cast<u16>(addr + 1u))) << 8u));

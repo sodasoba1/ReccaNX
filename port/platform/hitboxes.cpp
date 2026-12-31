@@ -70,8 +70,10 @@ std::vector<HitBox> find_hitboxes(const Machine& machine) {
     }
     for (std::size_t slot = 0; slot < kShips; ++slot) {
         if ((ram[game::kShipFlags + slot] & kActive) != 0u) {
-            // The ship's own box is the one for bullets; enemies count one pixel more.
-            const float half = slot == 0u ? 3.0f : 8.0f;
+            // The ship's own box is the one for bullets; enemies count one pixel more.  Its size
+            // is in front of the enemies' sizes.
+            const float half = slot == 0u
+                ? static_cast<float>(machine.prg[game_info().hitboxes[0] - 8u]) : 8.0f;
             add(slot == 0u ? HitBox::Kind::kShip : HitBox::Kind::kOption, game::kShipX + slot,
                 game::kShipY + slot, half, half);
         }

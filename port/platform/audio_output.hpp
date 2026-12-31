@@ -37,6 +37,9 @@ public:
     // display and the audio clock never agree exactly.
     double rate_scale() const { return rate_scale_; }
 
+    // Frames that were pushed and are not heard yet.
+    std::size_t waiting() const;
+
     // How often the queue ran dry while playing.  Each time is a short silence.
     unsigned long gaps() const { return gaps_; }
     // How often the device asked for sound so late that it may have run out itself.

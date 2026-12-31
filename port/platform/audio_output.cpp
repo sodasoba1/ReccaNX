@@ -64,6 +64,11 @@ void AudioOutput::stop() {
     gain_ = 0.0f;
 }
 
+std::size_t AudioOutput::waiting() const {
+    const std::uint64_t written = written_.load();
+    return static_cast<std::size_t>(written - std::min(read_.load(), written)) + kDeviceFrames;
+}
+
 void AudioOutput::push(const std::vector<float>& stereo, int volume) {
     const std::size_t frames = stereo.size() / kChannels;
     if (device_ == 0 || frames == 0u) {

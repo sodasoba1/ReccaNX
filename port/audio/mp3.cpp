@@ -1,13 +1,13 @@
 #include "audio/mp3.hpp"
 
+#include "audio/file_ahead.hpp"
+#include "audio/resampled_stream.hpp"
+
 #include <algorithm>
 #include <array>
-#include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <thread>
 #include <vector>
 
 #if defined(__GNUC__)
@@ -29,103 +29,15 @@
 namespace recca {
 namespace {
 
-constexpr double kOutputRate = 48000.0;
-constexpr float kLevel = 0.35f; // songs are mastered much louder than the game
 constexpr std::size_t kInputSize = 16u * 1024u;
 constexpr std::int64_t kDecoderDelay = 529;
 
-struct StereoSample {
-    float left = 0.0f;
-    float right = 0.0f;
-};
-
-// Smooth curve through b and c; t runs from 0 at b to 1 at c.
-float interpolate(float a, float b, float c, float d, float t) {
-    const float slope_b = 0.5f * (c - a);
-    const float slope_c = 0.5f * (d - b);
-    const float cube = 2.0f * (b - c) + slope_b + slope_c;
-    const float square = 3.0f * (c - b) - 2.0f * slope_b - slope_c;
-    return ((cube * t + square) * t + slope_b) * t + b;
-}
-
-// Copies a file into memory on its own thread while it is already being read, because
-// one access to an SD card can take longer than a frame of the game.
-class FileAhead {
-public:
-    explicit FileAhead(std::FILE* file) : file_(file) {
-        std::fseek(file_, 0, SEEK_END);
-        const long size = std::ftell(file_);
-        std::fseek(file_, 0, SEEK_SET);
-        if (size > 0 && size <= kLargest) {
-            data_.resize(static_cast<std::size_t>(size));
-            thread_ = std::thread([this] { load(); });
-        }
-    }
-    ~FileAhead() {
-        quit_ = true;
-        if (thread_.joinable()) {
-            thread_.join();
-        }
-        std::fclose(file_);
-    }
-    FileAhead(const FileAhead&) = delete;
-    FileAhead& operator=(const FileAhead&) = delete;
-
-    void seek(long position) {
-        position_ = static_cast<std::size_t>(position);
-        if (data_.empty()) {
-            std::fseek(file_, position, SEEK_SET);
-        }
-    }
-    std::size_t read(std::uint8_t* target, std::size_t count) {
-        if (data_.empty()) { // too big for the memory
-            return std::fread(target, 1, count, file_);
-        }
-        count = std::min(count, data_.size() - std::min(position_, data_.size()));
-        while (loaded_ < position_ + count && !done_) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        const std::size_t loaded = loaded_; // less than wanted if the file cannot be read
-        count = std::min(count, loaded - std::min(position_, loaded));
-        std::copy_n(data_.begin() + static_cast<std::ptrdiff_t>(position_), count, target);
-        position_ += count;
-        return count;
-    }
-
-private:
-    static constexpr long kLargest = 48L * 1024L * 1024L;
-    static constexpr std::size_t kPiece = 64u * 1024u;
-
-    std::FILE* file_;
-    std::vector<std::uint8_t> data_;
-    std::size_t position_ = 0;
-    std::atomic<std::size_t> loaded_{0};
-    std::atomic<bool> done_{false};
-    std::atomic<bool> quit_{false};
-    std::thread thread_;
-
-    void load() {
-        std::size_t loaded = 0;
-        while (loaded < data_.size() && !quit_) {
-            const std::size_t read = std::fread(data_.data() + loaded, 1,
-                                                std::min(kPiece, data_.size() - loaded), file_);
-            if (read == 0u) {
-                break;
-            }
-            loaded += read;
-            loaded_ = loaded;
-        }
-        done_ = true;
-    }
-};
-
-class Mp3Player : public MusicStream {
+class Mp3Player : public ResampledStream {
 public:
     Mp3Player(std::FILE* file, bool loop) : file_(file), loop_(loop) {}
 
     // Skip the tags and decode the first frame.
     bool open();
-    bool render(float* samples, std::size_t frames) override;
 
 private:
     FileAhead file_;
@@ -138,22 +50,17 @@ private:
     std::size_t pcm_frames_ = 0;
     std::size_t pcm_used_ = 0;
     int channels_ = 2;
-    double rate_ = kOutputRate;
     // In samples of the file: what to leave out at the start, and what to play then
     // (-1 = all of it).
     std::int64_t delay_ = 0;
     std::int64_t length_ = -1;
     std::int64_t to_skip_ = 0;
     std::int64_t remaining_ = -1;
-    // Resampling: the output lies between window_[1] and window_[2].
-    std::array<StereoSample, 4> window_{};
-    double position_ = 1.0;
-    bool over_ = false;
 
     void rewind();
     bool decode_frame();
     bool read_info_frame();
-    bool next_sample(StereoSample& sample);
+    bool next_sample(StereoSample& sample) override;
 };
 
 void Mp3Player::rewind() {
@@ -280,24 +187,6 @@ bool Mp3Player::next_sample(StereoSample& sample) {
         sample.right = channels_ == 2 ? pcm_[index + 1u] : sample.left;
         return true;
     }
-}
-
-bool Mp3Player::render(float* samples, std::size_t frames) {
-    for (std::size_t frame = 0; frame < frames; ++frame) {
-        while (position_ >= 1.0 && !over_) {
-            std::copy(window_.begin() + 1, window_.end(), window_.begin());
-            over_ = !next_sample(window_[3]);
-            position_ -= 1.0;
-        }
-        const auto& w = window_;
-        const float t = static_cast<float>(position_);
-        samples[2u * frame] = over_ ? 0.0f
-            : kLevel * interpolate(w[0].left, w[1].left, w[2].left, w[3].left, t);
-        samples[2u * frame + 1u] = over_ ? 0.0f
-            : kLevel * interpolate(w[0].right, w[1].right, w[2].right, w[3].right, t);
-        position_ += rate_ / kOutputRate;
-    }
-    return !over_;
 }
 
 } // namespace

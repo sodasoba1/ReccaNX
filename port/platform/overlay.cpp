@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <initializer_list>
+#include <sstream>
 #include <iterator>
 #include <utility>
 
@@ -58,9 +59,6 @@ bool at_top(Place place) {
     return place <= Place::kTopRight;
 }
 
-bool at_bottom(Place place) {
-    return place >= Place::kBottomLeft && place <= Place::kBottomRight;
-}
 
 // 0 = left, 1 = middle, 2 = right
 int column(Place place) {
@@ -90,15 +88,11 @@ std::string clock_text(const Machine& machine, std::size_t start) {
 
 constexpr const char* kPartNames[] = { // in the settings file
     "fps", "music", "score", "high_score", "lives", "energy", "speed", "time", "buttons",
-    "boss",
+    "boss", "message",
 };
 static_assert(sizeof(kPartNames) / sizeof(kPartNames[0]) == kOverlayParts, "one for each part");
 
 constexpr const char* kJoinMarks[] = {"", "+", "/"}; // for Join, in the settings file
-
-Font overlay_font(OverlaySize size) {
-    return static_cast<Font>(static_cast<int>(Font::kOverlayTiny) + static_cast<int>(size));
-}
 
 Font pill_font(const Pill& pill, Font others, int smaller) {
     const Font wanted = pill.size > 0
@@ -204,8 +198,10 @@ void draw_marks(Canvas& canvas, const Theme& theme, const PillShape& shape, cons
     }
 }
 
+constexpr float kScrollGap = 26.0f; // between the end of a name and its next start
+
 void draw_content(Canvas& canvas, const Theme& theme, Font font, const PillShape& shape,
-                  const Pill& pill, const std::string& value, float x, float middle,
+                  const Pill& pill, const PlacedPill& placed, float x, float middle,
                   const ButtonLights& lights) {
     if (pill.buttons >= 0) {
         draw_controller(canvas, theme, font, x, middle, shape.pad, lights);
@@ -218,8 +214,16 @@ void draw_content(Canvas& canvas, const Theme& theme, Font font, const PillShape
     if (!pill.label.empty()) {
         x = canvas.text(x, middle, font, pill.label, theme.second) + shape.space;
     }
-    if (!value.empty()) {
-        x = canvas.text(x, middle, font, value, theme.text) + shape.space;
+    if (placed.window > 0.0f) {
+        canvas.begin_clip(x, x + placed.window);
+        const float next = canvas.text(x - placed.scrolled, middle, font, placed.value, theme.text) + kScrollGap;
+        if (next < x + placed.window) {
+            (void)canvas.text(next, middle, font, placed.value, theme.text);
+        }
+        canvas.end_clip();
+        x += placed.window + shape.space;
+    } else if (!placed.value.empty()) {
+        x = canvas.text(x, middle, font, placed.value, theme.text) + shape.space;
     }
     if (!pill.detail.empty()) {
         x = canvas.text(x, middle, font, pill.detail, theme.dim) + shape.space;
@@ -295,6 +299,7 @@ OverlayLayout::OverlayLayout() {
     for (std::size_t part = 0; part < kOverlayParts; ++part) {
         items_[part].part = static_cast<OverlayPart>(part);
     }
+    item(OverlayPart::kMessage).place = Place::kBottomMiddle;
 }
 
 const OverlayItem& OverlayLayout::item(OverlayPart part) const {
@@ -307,11 +312,21 @@ OverlayItem& OverlayLayout::item(OverlayPart part) {
                          [part](const OverlayItem& item) { return item.part == part; });
 }
 
+namespace {
+
+// At the same place, where a message has nothing to do with the others.
+bool together(const OverlayItem& one, const OverlayItem& two) {
+    return one.place == two.place
+        && (one.part == two.part
+            || (one.part != OverlayPart::kMessage && two.part != OverlayPart::kMessage));
+}
+
+} // namespace
+
 int OverlayLayout::position(OverlayPart part) const {
-    const Place place = item(part).place;
     int number = 0;
     for (const OverlayItem& other : items_) {
-        number += other.place == place ? 1 : 0;
+        number += together(other, item(part)) ? 1 : 0;
         if (other.part == part) {
             break;
         }
@@ -322,17 +337,18 @@ int OverlayLayout::position(OverlayPart part) const {
 int OverlayLayout::count_at(Place place) const {
     return static_cast<int>(
         std::count_if(items_.begin(), items_.end(),
-                      [place](const OverlayItem& item) { return item.place == place; }));
+                      [place](const OverlayItem& item) {
+                          return item.place == place && item.part != OverlayPart::kMessage;
+                      }));
 }
 
 OverlayPart OverlayLayout::before(OverlayPart part) const {
-    const Place place = item(part).place;
     OverlayPart last = part;
     for (const OverlayItem& other : items_) {
         if (other.part == part) {
             return last;
         }
-        last = other.place == place ? other.part : last;
+        last = together(other, item(part)) ? other.part : last;
     }
     return part;
 }
@@ -359,7 +375,7 @@ void OverlayLayout::move(OverlayPart part, int direction) {
     std::vector<std::size_t> same; // where the parts at this place are in the list
     std::size_t at = 0;
     for (std::size_t i = 0; i < items_.size(); ++i) {
-        if (items_[i].place == item(part).place) {
+        if (together(items_[i], item(part))) {
             at = items_[i].part == part ? same.size() : at;
             same.push_back(i);
         }
@@ -424,7 +440,11 @@ void OverlayLayout::set_place(OverlayPart part, Place place) {
         next->y = old.y;
         next->size = old.size;
     }
+    const int size = item(first).size;
     OverlayItem& moved = item(part);
+    if (part != first) { // out of its box, with the text as large as it was there
+        moved.size = size;
+    }
     moved.place = place;
     moved.joined = Join::kNo;
     moved.pinned = false;
@@ -460,7 +480,8 @@ void OverlayLayout::pin(OverlayPart part, const Area& box, const Area& screen) {
 void OverlayLayout::join(OverlayPart part, OverlayPart to, Join how) {
     const OverlayPart first = leader(part);
     const OverlayPart target = leader(to);
-    if (first == target || item(target).place == Place::kOff) {
+    if (first == target || item(target).place == Place::kOff || first == OverlayPart::kMessage
+        || target == OverlayPart::kMessage) {
         return;
     }
     std::vector<OverlayItem> box;
@@ -482,6 +503,81 @@ void OverlayLayout::join(OverlayPart part, OverlayPart to, Join how) {
     box.front().joined = how;
     rest.insert(rest.begin() + static_cast<std::ptrdiff_t>(end), box.begin(), box.end());
     std::copy(rest.begin(), rest.end(), items_.begin());
+}
+
+void OverlayLayout::attach(OverlayPart part, OverlayPart to, Join how, bool in_front) {
+    const OverlayItem old = item(leader(to));
+    if (!in_front) {
+        join(part, to, how);
+        return;
+    }
+    if (leader(part) == old.part || old.place == Place::kOff || part == OverlayPart::kMessage
+        || old.part == OverlayPart::kMessage) {
+        return;
+    }
+    join(to, part, how);
+    const OverlayPart first = leader(part);
+    if (item(first).place != old.place) {
+        move_box(first, old.place);
+    }
+    OverlayItem& now = item(first);
+    now.joined = Join::kNo;
+    now.pinned = old.pinned;
+    now.x = old.x;
+    now.y = old.y;
+    now.size = old.size;
+}
+
+namespace {
+
+void put_next_to(OverlayItem& moved, const OverlayItem& box) {
+    constexpr int kNext = 26;
+    moved.x = box.x;
+    moved.y = box.y + (at_top(box.place) ? kNext : -kNext);
+}
+
+} // namespace
+
+void OverlayLayout::take_out(OverlayPart part) {
+    const OverlayItem first = item(leader(part));
+    const OverlayPart gone = last(part);
+    if (gone == first.part) {
+        return;
+    }
+    OverlayItem& moved = item(gone);
+    moved.joined = Join::kNo;
+    moved.size = first.size;
+    moved.pinned = first.pinned;
+    if (first.pinned) {
+        put_next_to(moved, first);
+    }
+}
+
+void OverlayLayout::set_joined(OverlayPart part, Join how) {
+    const OverlayItem first = item(leader(part));
+    OverlayItem& changed = item(part);
+    if (how == Join::kNo && first.part != part) { // it looks the same on its own
+        changed.size = first.size;
+        changed.pinned = first.pinned;
+        if (first.pinned) {
+            put_next_to(changed, first);
+        }
+    }
+    changed.joined = how;
+}
+
+bool OverlayLayout::operator==(const OverlayLayout& other) const {
+    const auto parts = [](const OverlayLayout& layout) {
+        std::vector<std::string> words; // the order counts, too
+        std::istringstream text(layout.to_text());
+        for (std::string word; text >> word;) {
+            if (word.rfind("message", 0) != 0) {
+                words.push_back(word);
+            }
+        }
+        return words;
+    };
+    return parts(*this) == parts(other);
 }
 
 std::string OverlayLayout::to_text() const {
@@ -526,6 +622,9 @@ void OverlayLayout::from_text(const std::string& text) {
                                   word.find('h', digit) != std::string::npos,
                                   number('h', kMoveLimit), number('v', kMoveLimit),
                                   std::max(number('s', static_cast<int>(OverlaySize::kCount)), 0)};
+                if (items[count - 1u].part == OverlayPart::kMessage) {
+                    items[count - 1u].joined = Join::kNo;
+                }
                 // Version 1.0 saved how far a box was from where it would be otherwise.
                 OverlayItem& item = items[count - 1u];
                 const int x = number('x', kMoveLimit);
@@ -541,7 +640,11 @@ void OverlayLayout::from_text(const std::string& text) {
     }
     for (std::size_t part = 0; part < kOverlayParts; ++part) {
         if (!known[part]) {
-            items[count++].part = static_cast<OverlayPart>(part);
+            items[count].part = static_cast<OverlayPart>(part);
+            if (items[count].part == OverlayPart::kMessage) { // on unless it is turned off
+                items[count].place = Place::kBottomMiddle;
+            }
+            ++count;
         }
     }
     items_ = items;
@@ -602,9 +705,12 @@ Placement place_around(const Canvas& canvas, const Area& area, Font font,
         const PillShape shape(canvas, wanted);
         const float fixed = fixed_width(canvas, wanted, shape, pill);
         const bool beside = pill.joined == Join::kBeside;
+        const float whole = canvas.text_width(wanted, pill.value);
+        const float value = pill.most > 0.0f
+            ? std::min(whole, pill.most * canvas.text_width(wanted, "0")) : whole;
         if (box != nullptr && beside
             && row_width(shape, *box, false) + between(shape) + fixed
-                    + canvas.text_width(wanted, pill.value) + 2.0f * shape.padding > widest) {
+                    + value + 2.0f * shape.padding > widest) {
             box = nullptr;
         }
         const bool first = box == nullptr;
@@ -616,7 +722,18 @@ Placement place_around(const Canvas& canvas, const Area& area, Font font,
         placed.index = i;
         placed.new_row = first || !beside;
         placed.value = pill.value;
-        if (placed.new_row) {
+        const float free = placed.new_row ? room - fixed - 2.0f * shape.padding : value;
+        if (pill.scrolls) {
+            const float seen = std::min(value, std::max(free, 0.0f));
+            placed.window = seen < whole - 0.5f ? seen : 0.0f;
+            placed.width = fixed + seen;
+            box->pills.push_back(std::move(placed));
+            return;
+        }
+        if (pill.most > 0.0f && value < whole) {
+            placed.value = canvas.fit(wanted, pill.value, value, false);
+        }
+        if (placed.new_row && placed.value == pill.value) {
             placed.value = canvas.fit(wanted, pill.value, room - fixed - 2.0f * shape.padding, false);
             // Only the name of a track may be cut.
             result.fits = result.fits && (!keep_joined || pill.note || placed.value == pill.value);
@@ -747,10 +864,14 @@ Placement place_around(const Canvas& canvas, const Area& area, Font font,
 
 } // namespace
 
+Font overlay_font(OverlaySize size) {
+    return static_cast<Font>(static_cast<int>(Font::kOverlayTiny) + static_cast<int>(size));
+}
+
 Placement place_pills(const Canvas& canvas, const Area& area, Font font,
                       const std::vector<Pill>& pills, int smaller, bool keep_joined,
-                      const Area* status_line) {
-    return place_around(canvas, area, font, pills, smaller, keep_joined, status_line, {});
+                      const Area* status_line, const std::vector<Area>& taken) {
+    return place_around(canvas, area, font, pills, smaller, keep_joined, status_line, taken);
 }
 
 Placement place_beside(const Canvas& canvas, const Area& area, const Area& game, Font font,
@@ -838,6 +959,49 @@ Placement place_beside(const Canvas& canvas, const Area& area, const Area& game,
     return result;
 }
 
+Placement place_overlay(const Canvas& canvas, OverlaySize size, const std::vector<Pill>& pills,
+                        const Area* status_line, const Area* game, int step) {
+    const Area screen{0.0f, 0.0f, canvas.width(), canvas.height()};
+    const int smaller = std::min(step, kOverlaySteps - 2);
+    const bool keep_joined = step < kOverlaySteps - 1;
+    return game == nullptr
+        ? place_pills(canvas, screen, overlay_font(size), pills, smaller, keep_joined, status_line)
+        : place_beside(canvas, screen, *game, overlay_font(size), pills, smaller, keep_joined,
+                       status_line);
+}
+
+int fitting_step(const Canvas& canvas, OverlaySize size, const std::vector<Pill>& pills,
+                 const Area* status_line, const Area* game, int from) {
+    int step = from;
+    while (step < kOverlaySteps - 1
+           && !place_overlay(canvas, size, pills, status_line, game, step).fits) {
+        ++step;
+    }
+    return step;
+}
+
+int steady_step(const Canvas& canvas, OverlaySize size, std::vector<Pill> samples,
+                const Area* status_line, const Area* game) {
+    for (Pill& pill : samples) {
+        pill.place = pill.message ? Place::kOff : pill.place;
+        if (pill.id == static_cast<int>(OverlayPart::kBoss)) {
+            pill.value = "000";
+            for (const game::Fight& fight : game::kFights) {
+                const bool longer = canvas.text_width(Font::kOverlayMedium, fight.name)
+                    > canvas.text_width(Font::kOverlayMedium, pill.label);
+                pill.label = !pill.label.empty() && longer ? fight.name : pill.label;
+            }
+        }
+        if (!pill.note) { // the same width for every number
+            for (std::string* const text : {&pill.value, &pill.detail}) {
+                std::replace_if(text->begin(), text->end(),
+                                [](char c) { return c >= '0' && c <= '9'; }, '0');
+            }
+        }
+    }
+    return fitting_step(canvas, size, samples, status_line, game);
+}
+
 Theme OverlayLook::colors(Theme theme) const {
     const auto use = [](Color& color, int number) {
         if (number > 0) {
@@ -851,16 +1015,168 @@ Theme OverlayLook::colors(Theme theme) const {
     return theme;
 }
 
-void draw_status_panel(Canvas& canvas, const Theme& theme, const Area& area) {
-    canvas.box(area, 0.0f, mix(theme.panel, Color{0, 0, 0}, 0.35f));
-    const float line = std::max(area.height * 0.03f, 1.0f);
-    canvas.polygon({{area.x, area.y}, {area.x + area.width, area.y},
-                    {area.x + area.width, area.y + line}, {area.x, area.y + line}}, theme.main);
+void draw_status_panel(Canvas& canvas, const Area& area) {
+    canvas.box(area, 0.0f, Color{0, 0, 0});
 }
+
+void draw_edit_areas(Canvas& canvas, const Theme& theme, const Area& screen, const Area& game,
+                     const Area* status_line) {
+    constexpr float kDistance = 9.0f;
+    const float right = game.x + game.width;
+    const float bottom = game.y + game.height;
+    const Area outside[] = {
+        {screen.x, screen.y, game.x - screen.x, screen.height},
+        {right, screen.y, screen.x + screen.width - right, screen.height},
+        {game.x, screen.y, game.width, game.y - screen.y},
+        {game.x, bottom, game.width, screen.y + screen.height - bottom},
+    };
+    for (const Area& area : outside) {
+        if (area.width > 0.5f && area.height > 0.5f) {
+            canvas.box(area, 0.0f, with_opacity(mix(theme.main, Color{0, 0, 0}, 0.55f), 0.55f));
+            canvas.stripes(area, kDistance, 0.8f, with_opacity(theme.main, 0.35f));
+        }
+    }
+    canvas.frame(game, 0.0f, 1.0f, with_opacity(theme.text, 0.75f));
+    if (status_line != nullptr) {
+        const Area& line = *status_line;
+        canvas.box(line, 0.0f, mix(theme.second, Color{0, 0, 0}, 0.78f));
+        canvas.stripes(line, kDistance, 0.8f, with_opacity(theme.second, 0.4f));
+        canvas.frame(line, 0.0f, 1.0f, theme.second);
+        const std::string name = "STATUS LINE, HIDDEN";
+        const float width = canvas.text_width(Font::kSmall, name);
+        if (line.height > 34.0f && width < line.width) {
+            (void)canvas.text(line.x + (line.width - width) / 2.0f, line.y + line.height / 2.0f,
+                              Font::kSmall, name, with_opacity(theme.text, 0.55f));
+        }
+    }
+}
+
+const char* frame_style_name(FrameStyle style) {
+    switch (style) {
+    case FrameStyle::kFade: return "FADE";
+    case FrameStyle::kGradient: return "ACROSS";
+    case FrameStyle::kDown: return "DOWN";
+    case FrameStyle::kSolid: return "SOLID";
+    case FrameStyle::kDouble: return "DOUBLE";
+    case FrameStyle::kDashes: return "DASHES";
+    case FrameStyle::kCorners: return "CORNERS";
+    case FrameStyle::kNeon: return "NEON";
+    case FrameStyle::kFlow: return "FLOWING";
+    case FrameStyle::kLight: return "LIGHT";
+    case FrameStyle::kCount: break;
+    }
+    return "?";
+}
+
+const char* message_motion_name(MessageMotion motion) {
+    switch (motion) {
+    case MessageMotion::kNone: return "AT ONCE";
+    case MessageMotion::kFade: return "FADE";
+    case MessageMotion::kSlide: return "SLIDE";
+    case MessageMotion::kPop: return "POP";
+    case MessageMotion::kBounce: return "BOUNCE";
+    case MessageMotion::kUnroll: return "UNROLL";
+    case MessageMotion::kFlip: return "FLIP";
+    case MessageMotion::kType: return "TYPE";
+    case MessageMotion::kGlitch: return "GLITCH";
+    case MessageMotion::kCount: break;
+    }
+    return "?";
+}
+
+float message_motion_seconds(MessageMotion motion, const std::string& text) {
+    switch (motion) {
+    case MessageMotion::kNone: return 0.0f;
+    case MessageMotion::kBounce: return 0.65f;
+    case MessageMotion::kType: return std::clamp(static_cast<float>(text.size()) / 45.0f, 0.2f, 0.9f);
+    case MessageMotion::kGlitch: return 0.35f;
+    default: return 0.28f;
+    }
+}
+
+namespace {
+
+// The line around a box.  time moves some of them.
+void draw_frame(Canvas& canvas, const Area& area, float radius, const OverlayLook& look,
+                Color first, Color second, float strength, float time) {
+    const float thickness = static_cast<float>(look.frame) * 0.5f;
+    const Color one = with_opacity(first, 0.95f * strength);
+    const Color two = with_opacity(second, 0.95f * strength);
+    constexpr float kFine = 3.0f;
+    // From one color to the other and back, all around
+    const auto wave = [](float along) { return 0.5f - 0.5f * std::cos(along * 6.2831853f); };
+    switch (look.frame_style) {
+    case FrameStyle::kGradient:
+        canvas.frame(area, radius, thickness, {one, two});
+        break;
+    case FrameStyle::kDown:
+        canvas.frame(area, radius, thickness, {one, two, true});
+        break;
+    case FrameStyle::kSolid:
+        canvas.frame(area, radius, thickness, one);
+        break;
+    case FrameStyle::kDouble: {
+        const float reach = thickness + 1.2f;
+        canvas.frame(area, radius, thickness, one);
+        canvas.frame({area.x - reach, area.y - reach, area.width + 2.0f * reach, area.height + 2.0f * reach},
+                     radius > 0.0f ? radius + reach : 0.0f, std::max(thickness * 0.6f, 0.5f), two);
+        break;
+    }
+    case FrameStyle::kDashes: {
+        constexpr float kDash = 7.0f;
+        const float around = 2.0f * (area.width + area.height);
+        const float dashes = std::max(std::round(around / kDash), 4.0f);
+        canvas.frame(area, radius, thickness, 1.2f, [&](float along, float, float) {
+            const float at = along * dashes - std::floor(along * dashes);
+            return at < 0.55f ? mix(one, two, wave(along)) : with_opacity(one, 0.0f);
+        });
+        break;
+    }
+    case FrameStyle::kCorners: {
+        const float reach = std::clamp(area.height * 0.45f, 4.0f, 14.0f);
+        canvas.frame(area, radius, thickness, 1.5f, [&](float, float x, float y) {
+            const bool near = std::min(x, area.width - x) < reach && std::min(y, area.height - y) < reach;
+            return near ? mix(one, two, std::clamp(x / area.width, 0.0f, 1.0f)) : with_opacity(one, 0.0f);
+        });
+        break;
+    }
+    case FrameStyle::kNeon: {
+        const float breath = 0.85f + 0.15f * std::sin(time * 3.0f);
+        for (int ring = 3; ring > 0; --ring) {
+            const float reach = static_cast<float>(ring) * 1.3f;
+            canvas.frame({area.x - reach, area.y - reach, area.width + 2.0f * reach, area.height + 2.0f * reach},
+                         radius > 0.0f ? radius + reach : 0.0f, thickness + reach,
+                         with_opacity(first, 0.13f * strength * breath));
+        }
+        canvas.frame(area, radius, thickness, with_opacity(mix(first, Color{255, 255, 255}, 0.55f), strength));
+        break;
+    }
+    case FrameStyle::kFlow:
+        canvas.frame(area, radius, thickness, kFine, [&](float along, float, float) {
+            return mix(one, two, wave(along - time * 0.25f));
+        });
+        break;
+    case FrameStyle::kLight:
+        canvas.frame(area, radius, thickness, kFine, [&](float along, float, float) {
+            float behind = time * 0.35f - along;
+            behind -= std::floor(behind);
+            const float light = std::max(1.0f - behind * 5.0f, 0.0f);
+            return mix(mix(one, Color{0, 0, 0, one.a}, 0.55f), mix(two, Color{255, 255, 255, two.a}, 0.5f * light), light);
+        });
+        break;
+    default: {
+        canvas.frame(area, radius, thickness,
+                     {with_opacity(first, 0.9f * strength), with_opacity(first, 0.25f * strength)});
+        break;
+    }
+    }
+}
+
+} // namespace
 
 void draw_box(Canvas& canvas, const Theme& menu_theme, const OverlayLook& look,
               const std::vector<Pill>& pills, const PlacedBox& box, float width, float glow,
-              const std::vector<ButtonLights>& lights) {
+              const std::vector<ButtonLights>& lights, float time) {
     const Theme theme = look.colors(menu_theme);
     const BoxStyle style = look.boxes;
     const Font font = box.font;
@@ -884,10 +1200,9 @@ void draw_box(Canvas& canvas, const Theme& menu_theme, const OverlayLook& look,
         canvas.box(area, radius,
                    style == BoxStyle::kOpaque ? theme.panel : with_opacity(theme.panel, 0.84f * strength));
         if (look.frame > 0) {
-            // A thin frame gets weaker to the right, a thick one is the same all around.
-            const float far_side = look.frame <= 2 ? 0.25f : 0.9f;
-            canvas.frame(area, radius, static_cast<float>(look.frame) * 0.5f,
-                         {with_opacity(edge, 0.9f * strength), with_opacity(edge, far_side * strength)});
+            const Color other = look.frame_color_2 > 0
+                ? kOverlayColors[std::min(look.frame_color_2, kOverlayColorCount) - 1].color : theme.second;
+            draw_frame(canvas, area, radius, look, edge, other, strength, time);
         }
     }
     canvas.set_cut_corners(false);
@@ -905,15 +1220,15 @@ void draw_box(Canvas& canvas, const Theme& menu_theme, const OverlayLook& look,
         const float reach = static_cast<float>(look.outline) * 0.6f;
         for (int step = 0; look.outline > 0 && step < 8; ++step) {
             const float angle = static_cast<float>(step) * 0.78539816f;
-            draw_content(canvas, around, font, shape, pills[placed.index], placed.value,
+            draw_content(canvas, around, font, shape, pills[placed.index], placed,
                          x + reach * std::cos(angle), middle + reach * std::sin(angle), light);
         }
         if (look.outline == 0
             && (style == BoxStyle::kClear || style == BoxStyle::kNone)) { // readable on any picture
-            draw_content(canvas, shadow, font, shape, pills[placed.index], placed.value, x + 0.9f,
+            draw_content(canvas, shadow, font, shape, pills[placed.index], placed, x + 0.9f,
                          middle + 0.9f, light);
         }
-        draw_content(canvas, theme, font, shape, pills[placed.index], placed.value, x, middle,
+        draw_content(canvas, theme, font, shape, pills[placed.index], placed, x, middle,
                      light);
         if (!placed.new_row) {
             canvas.box({x - shape.space - 0.5f, middle - shape.cap * 0.6f, 1.0f,
@@ -922,42 +1237,59 @@ void draw_box(Canvas& canvas, const Theme& menu_theme, const OverlayLook& look,
     }
 }
 
+PlacedBox real_size_box(const Canvas& canvas, const Area& space, const std::vector<Pill>& pills,
+                        const PlacedBox& box, int id) {
+    PlacedBox real = box;
+    if (real.area.width > space.width || real.area.height > space.height) {
+        const auto found = std::find_if(box.pills.begin(), box.pills.end(), [&](const PlacedPill& pill) {
+            return pills[pill.index].id == id;
+        });
+        real.pills = {found == box.pills.end() ? box.pills.front() : *found};
+        PlacedPill& only = real.pills.front();
+        only.new_row = true;
+        arrange_rows(canvas, pills, real);
+        const float over = real.area.width - space.width;
+        if (over > 0.0f && pills[only.index].scrolls) { // less of a long name
+            const float seen = only.window > 0.0f ? only.window : canvas.text_width(box.font, only.value);
+            only.window = std::max(seen - over, 1.0f);
+            only.width -= seen - only.window;
+            arrange_rows(canvas, pills, real);
+        }
+    }
+    // One that is still too wide goes on at the right, away from the menu.
+    real.area.x = space.x + std::max((space.width - real.area.width) / 2.0f, 0.0f);
+    real.area.y = space.y + std::max((space.height - real.area.height) / 2.0f, 0.0f);
+    return real;
+}
+
 void OverlayView::draw(Canvas& canvas, const Theme& theme, OverlaySize size,
                        const OverlayLook& look, const std::vector<Pill>& pills, float elapsed,
-                       bool motion, const Area* status_line, const Area* game) {
-    const Area screen{0.0f, 0.0f, canvas.width(), canvas.height()};
-    const Font font = overlay_font(size);
-    // What the user joined stays together, if necessary with a little smaller text.
-    // After that, too many boxes at one side get smaller still.
-    constexpr int kSmallerJoined = 2;
-    const auto place = [&](int smaller, bool keep_joined) {
-        return game == nullptr
-            ? place_pills(canvas, screen, font, pills, smaller, keep_joined, status_line)
-            : place_beside(canvas, screen, *game, font, pills, smaller, keep_joined, status_line);
-    };
-    Placement placement = place(0, true);
-    for (int smaller = 1; !placement.fits && smaller <= kSmallerJoined; ++smaller) {
-        placement = place(smaller, true);
+                       bool motion, const Area* status_line, const Area* game, const Toast& toast,
+                       int step) {
+    time_ = motion ? time_ + elapsed : 0.0f;
+    // The message has a place of its own around the others.
+    std::vector<Pill> parts = pills;
+    for (Pill& pill : parts) {
+        pill.place = pill.message ? Place::kOff : pill.place;
     }
-    for (int smaller = 0; !placement.fits && smaller < static_cast<int>(OverlaySize::kCount);
-         ++smaller) {
-        placement = place(smaller, false);
-    }
-    states_.resize(pills.size());
-    lights_.resize(pills.size());
+    Placement placement = place_overlay(canvas, size, parts, status_line, game,
+                                        fitting_step(canvas, size, parts, status_line, game, step));
+    keep_states(pills);
     for (std::size_t i = 0; i < pills.size(); ++i) {
         State& state = states_[i];
-        const Pill& pill = pills[i];
+        const Pill& pill = parts[i];
         if (pill.place == Place::kOff || pill.empty()) {
             state = State{};
             continue;
         }
         if (state.value != pill.value || state.marks != pill.marks) {
             state.glow = pill.glows && motion && state.opacity > 0.0f ? 1.0f : 0.0f;
+            state.scroll = state.value != pill.value ? 0.0f : state.scroll;
             state.value = pill.value;
             state.marks = pill.marks;
         }
         state.opacity = motion ? std::min(state.opacity + elapsed * 5.0f, 1.0f) : 1.0f;
+        state.scroll += elapsed;
         state.glow = std::max(state.glow - elapsed / kGlowSeconds, 0.0f);
         for (std::size_t button = 0; pill.buttons >= 0 && button < kButtonCount; ++button) {
             // On at once, off within a tenth of a second.
@@ -966,37 +1298,222 @@ void OverlayView::draw(Canvas& canvas, const Theme& theme, OverlaySize size,
             light = pressed ? 1.0f : motion ? std::max(light - elapsed * 10.0f, 0.0f) : 0.0f;
         }
     }
-    bottom_ = 0.0f;
-    for (const PlacedBox& box : placement.boxes) {
+    for (PlacedBox& box : placement.boxes) {
         State& first = states_[box.pills.front().index];
         first.width = motion && first.width > 0.0f
             ? approach(first.width, box.area.width, elapsed) : box.area.width;
         float glow = 0.0f;
-        for (const PlacedPill& pill : box.pills) {
+        for (PlacedPill& pill : box.pills) {
             glow = std::max(glow, states_[pill.index].glow);
+            if (pill.window > 0.0f) {
+                // It waits at the start of each round.
+                constexpr float kWait = 1.4f;
+                constexpr float kPerSecond = 26.0f;
+                const float way = canvas.text_width(box.font, pill.value) + kScrollGap;
+                const float round = kWait + way / kPerSecond;
+                const float now = std::fmod(states_[pill.index].scroll, round);
+                pill.scrolled = std::max(now - kWait, 0.0f) * kPerSecond;
+            }
         }
         canvas.set_layer(0.0f, 0.0f, first.opacity);
-        draw_box(canvas, theme, look, pills, box, first.width, glow, lights_);
-        if (game == nullptr && at_bottom(box.place) && !box.pinned) {
-            bottom_ = std::max(bottom_, canvas.height() - box.area.y);
-        }
-    }
-    if (status_line != nullptr) { // messages stay above it
-        bottom_ = std::max(bottom_, canvas.height() - status_line->y);
+        draw_box(canvas, theme, look, parts, box, first.width, glow, lights_, time_);
     }
     boxes_ = std::move(placement.boxes);
+    std::vector<Area> taken;
+    for (const PlacedBox& box : boxes_) {
+        taken.push_back(box.area);
+    }
+    if (status_line != nullptr) {
+        taken.push_back(*status_line);
+    }
+    draw_message_around(canvas, theme, size, look, pills, toast, taken);
+}
+
+namespace {
+
+float back_out(float amount) { // goes a little too far
+    constexpr float kFurther = 1.9f;
+    const float left = amount - 1.0f;
+    return 1.0f + (kFurther + 1.0f) * left * left * left + kFurther * left * left;
+}
+
+float bounce_out(float amount) {
+    constexpr float kStrength = 7.5625f;
+    constexpr float kPart = 2.75f;
+    if (amount < 1.0f / kPart) {
+        return kStrength * amount * amount;
+    }
+    const float middle = amount < 2.0f / kPart ? 1.5f : amount < 2.5f / kPart ? 2.25f : 2.625f;
+    const float height = amount < 2.0f / kPart ? 0.75f : amount < 2.5f / kPart ? 0.9375f : 0.984375f;
+    const float at = amount - middle / kPart;
+    return kStrength * at * at + height;
+}
+
+} // namespace
+
+void OverlayView::draw_message(Canvas& canvas, const Theme& theme, OverlaySize size,
+                               const OverlayLook& look, const std::vector<Pill>& pills,
+                               const Toast& toast) {
+    const std::vector<PlacedBox> before = boxes_;
+    draw_message_around(canvas, theme, size, look, pills, toast, {});
+    boxes_ = before;
+}
+
+void OverlayView::draw_message_around(Canvas& canvas, const Theme& theme, OverlaySize size,
+                                      const OverlayLook& look, const std::vector<Pill>& pills,
+                                      const Toast& toast, const std::vector<Area>& taken) {
+    const auto found = std::find_if(pills.begin(), pills.end(), [](const Pill& pill) {
+        return pill.message && pill.place != Place::kOff && !pill.empty();
+    });
+    if (found == pills.end() || toast.amount <= 0.0f) {
+        return;
+    }
+    // One size larger than the others, unless it has its own.
+    const Font font = overlay_font(static_cast<OverlaySize>(
+        std::min(static_cast<int>(size) + 1, static_cast<int>(OverlaySize::kCount) - 1)));
+    std::vector<Pill> one{*found};
+    one.front().joined = Join::kNo;
+    const Area screen{0.0f, 0.0f, canvas.width(), canvas.height()};
+    Placement placement = place_around(canvas, screen, font, one, 0, true, nullptr, taken);
+    if (placement.boxes.empty()) {
+        return;
+    }
+    PlacedBox box = placement.boxes.front();
+    const Area& area = box.area;
+    const Point center{area.x + area.width / 2.0f, area.y + area.height / 2.0f};
+    const float amount = std::clamp(toast.amount, 0.0f, 1.0f);
+    const float left = 1.0f - amount;
+    const float eased = 1.0f - left * left * left;
+    float x = 0.0f; // where it is now, from its place
+    float y = 0.0f;
+    float across = 1.0f;
+    float down = 1.0f;
+    float opacity = 1.0f;
+    // The way to the nearest edge of the screen
+    const float ways[] = {area.x + area.width, screen.width - area.x, area.y + area.height,
+                          screen.height - area.y};
+    const bool sideways = std::min(ways[0], ways[1]) < std::min(ways[2], ways[3])
+        && column(box.place) != 1;
+    constexpr float kFree = 6.0f;
+    const float way_x = sideways ? (ways[0] < ways[1] ? -ways[0] - kFree : ways[1] + kFree) : 0.0f;
+    const float way_y = sideways ? 0.0f : ways[2] < ways[3] ? -ways[2] - kFree : ways[3] + kFree;
+    switch (toast.motion) {
+    case MessageMotion::kFade:
+        opacity = amount;
+        break;
+    case MessageMotion::kSlide:
+        x = way_x * (1.0f - eased);
+        y = way_y * (1.0f - eased);
+        break;
+    case MessageMotion::kPop:
+        across = down = toast.leaving ? amount : std::max(back_out(amount), 0.0f);
+        opacity = std::min(amount * 3.0f, 1.0f);
+        break;
+    case MessageMotion::kBounce: {
+        const float there = toast.leaving ? eased : bounce_out(amount);
+        x = way_x * (1.0f - there);
+        y = way_y * (1.0f - there);
+        break;
+    }
+    case MessageMotion::kUnroll:
+        across = eased;
+        break;
+    case MessageMotion::kFlip:
+        down = eased;
+        break;
+    case MessageMotion::kType: {
+        std::string& text = box.pills.front().value;
+        std::size_t letters = static_cast<std::size_t>(static_cast<float>(text.size()) * amount + 0.5f);
+        while (letters < text.size() && (static_cast<unsigned char>(text[letters]) & 0xC0u) == 0x80u) {
+            ++letters; // not in the middle of one
+        }
+        text.resize(letters);
+        opacity = std::min(amount * 8.0f, 1.0f);
+        break;
+    }
+    case MessageMotion::kGlitch: {
+        const float step = std::floor(toast.age * 30.0f);
+        x = std::sin(step * 12.9898f) * 16.0f * left;
+        across = 1.0f + std::sin(step * 78.233f) * 0.25f * left;
+        opacity = left > 0.05f && std::sin(step * 37.719f) > 0.55f ? 0.25f : std::min(amount * 4.0f, 1.0f);
+        break;
+    }
+    default:
+        break;
+    }
+    canvas.set_layer(x, y, opacity);
+    const std::size_t since = canvas.mark();
+    draw_box(canvas, theme, look, one, box, area.width, 0.0f, {}, time_);
+    if (across != 1.0f || down != 1.0f) {
+        canvas.stretch(since, center, across, down);
+    }
+    canvas.set_layer(0.0f, 0.0f, 1.0f);
+    box.leader = static_cast<std::size_t>(found - pills.begin());
+    box.pills.front().index = box.leader;
+    boxes_.push_back(std::move(box));
+}
+
+const PlacedBox* OverlayView::box_of_id(int id) const {
+    const auto found = std::find(ids_.begin(), ids_.end(), id);
+    return found == ids_.end() ? nullptr : box_of(static_cast<std::size_t>(found - ids_.begin()));
+}
+
+const PlacedBox* OverlayView::box_with(int id) const {
+    for (const PlacedBox& box : boxes_) {
+        for (const PlacedPill& pill : box.pills) {
+            if (id_of(pill.index) == id) {
+                return &box;
+            }
+        }
+    }
+    return nullptr;
+}
+
+// Each pill goes on from where it was, although it can have another number now.
+void OverlayView::keep_states(const std::vector<Pill>& pills) {
+    std::vector<int> ids;
+    for (const Pill& pill : pills) {
+        ids.push_back(pill.id);
+    }
+    if (ids != ids_) {
+        std::vector<State> states(pills.size());
+        std::vector<ButtonLights> lights(pills.size());
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            const auto before = std::find(ids_.begin(), ids_.end(), ids[i]);
+            if (ids[i] >= 0 && before != ids_.end()) {
+                states[i] = states_[static_cast<std::size_t>(before - ids_.begin())];
+                lights[i] = lights_[static_cast<std::size_t>(before - ids_.begin())];
+            }
+        }
+        states_ = std::move(states);
+        lights_ = std::move(lights);
+        ids_ = std::move(ids);
+    }
 }
 
 int OverlayView::toward(std::size_t pill, int x, int y) const {
     const PlacedBox* const from = box_of(pill);
+    std::vector<Area> areas;
+    std::size_t at = boxes_.size();
+    for (const PlacedBox& box : boxes_) {
+        at = &box == from ? areas.size() : at;
+        areas.push_back(box.area);
+    }
+    const int next = from == nullptr ? -1 : area_toward(areas, at, x, y);
+    return next < 0 ? -1 : static_cast<int>(boxes_[static_cast<std::size_t>(next)].leader);
+}
+
+int area_toward(const std::vector<Area>& areas, std::size_t number, int x, int y) {
+    const Area& from = areas[number];
     int found = -1;
     float least = 0.0f;
-    for (const PlacedBox& box : boxes_) {
-        if (from == nullptr || &box == from) {
+    for (std::size_t i = 0; i < areas.size(); ++i) {
+        if (i == number) {
             continue;
         }
-        const float across = box.area.x + box.area.width / 2.0f - from->area.x - from->area.width / 2.0f;
-        const float down = box.area.y + box.area.height / 2.0f - from->area.y - from->area.height / 2.0f;
+        const Area& area = areas[i];
+        const float across = area.x + area.width / 2.0f - from.x - from.width / 2.0f;
+        const float down = area.y + area.height / 2.0f - from.y - from.height / 2.0f;
         const float ahead = x != 0 ? across * static_cast<float>(x) : down * static_cast<float>(y);
         const float aside = std::fabs(x != 0 ? down : across);
         if (ahead < 1.0f) {
@@ -1004,31 +1521,7 @@ int OverlayView::toward(std::size_t pill, int x, int y) const {
         }
         const float distance = ahead + 2.0f * aside;
         if (found < 0 || distance < least) {
-            found = static_cast<int>(box.leader);
-            least = distance;
-        }
-    }
-    return found;
-}
-
-int OverlayView::nearest(std::size_t pill) const {
-    const PlacedBox* const from = box_of(pill);
-    int found = -1;
-    float least = 0.0f;
-    for (const PlacedBox& box : boxes_) {
-        if (from == nullptr || &box == from) {
-            continue;
-        }
-        const Area& a = from->area;
-        const Area& b = box.area;
-        const float x = std::max({a.x - b.x - b.width, b.x - a.x - a.width, 0.0f});
-        const float y = std::max({a.y - b.y - b.height, b.y - a.y - a.height, 0.0f});
-        // Boxes that overlap are told apart by their middles.
-        const float middles = std::hypot(a.x + a.width / 2.0f - b.x - b.width / 2.0f,
-                                         a.y + a.height / 2.0f - b.y - b.height / 2.0f);
-        const float distance = std::hypot(x, y) + middles * 0.01f;
-        if (found < 0 || distance < least) {
-            found = static_cast<int>(box.leader);
+            found = static_cast<int>(i);
             least = distance;
         }
     }
@@ -1044,15 +1537,19 @@ const PlacedBox* OverlayView::box_of(std::size_t pill) const {
     return nullptr;
 }
 
-void OverlayView::draw_message(Canvas& canvas, const Theme& theme, const std::string& message,
-                               float opacity) const {
-    const std::vector<Pill> pills{{Place::kBottomMiddle, "", message}};
-    const Placement placement = place_pills(
-        canvas, {0.0f, 0.0f, canvas.width(), canvas.height() - bottom_}, Font::kBody, pills);
-    canvas.set_layer(0.0f, (1.0f - opacity) * 8.0f, opacity);
-    for (const PlacedBox& box : placement.boxes) {
-        draw_box(canvas, theme, {}, pills, box, box.area.width, 0.0f,
-                 {});
+void keep_sizes(OverlayLayout& layout, const OverlayView& view, OverlaySize usual) {
+    for (const PlacedBox& box : view.boxes()) {
+        const int id = view.id_of(box.leader);
+        if (id < 0 || layout.item(static_cast<OverlayPart>(id)).pinned) {
+            continue; // these do not get smaller by themselves
+        }
+        OverlayItem& item = layout.item(static_cast<OverlayPart>(id));
+        const int size = static_cast<int>(box.font) - static_cast<int>(Font::kOverlayTiny) + 1;
+        const int wanted = item.size > 0 ? item.size
+            : static_cast<int>(usual) + (item.part == OverlayPart::kMessage ? 2 : 1);
+        if (size != wanted) {
+            item.size = std::clamp(size, 1, static_cast<int>(OverlaySize::kCount));
+        }
     }
 }
 
